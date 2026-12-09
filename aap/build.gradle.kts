@@ -27,7 +27,6 @@ protobuf {
 
 dependencies {
     api(libs.protobuf.javalite)
-    api(libs.kotlinx.coroutines.core)
     testImplementation(libs.junit)
 }
 

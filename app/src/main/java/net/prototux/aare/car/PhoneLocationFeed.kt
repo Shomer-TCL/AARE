@@ -18,7 +18,7 @@ import android.util.Log
  *
  * Android only allows it for the app chosen as "mock location app" in Developer options.
  */
-class PhoneLocationFeed(context: Context) {
+class PhoneLocationFeed(private val context: Context) {
     private val lm = context.getSystemService(LocationManager::class.java)
     private val providers = PROVIDERS
     private val active = HashSet<String>()
@@ -47,6 +47,7 @@ class PhoneLocationFeed(context: Context) {
     @Suppress("DEPRECATION")
     @SuppressLint("WrongConstant")
     private fun start() {
+        allowed(context)
         for (p in providers) {
             runCatching {
                 lm.addTestProvider(p, false, false, false, false, true, true, true, Criteria.POWER_LOW, Criteria.ACCURACY_FINE)
@@ -92,8 +93,18 @@ class PhoneLocationFeed(context: Context) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) add(LocationManager.FUSED_PROVIDER)
         }
 
-        /** AARE is the phone's mock location app (Developer options > Select mock location app). */
-        fun allowed(context: Context): Boolean = runCatching {
+        /**
+         * AARE is the phone's mock location app. As a privileged app (MANAGE_APP_OPS_MODES) it grants
+         * itself the app op, so no one has to pick it in Developer options.
+         */
+        fun allowed(context: Context): Boolean = check(context) || runCatching {
+            val ops = context.getSystemService(AppOpsManager::class.java)
+            AppOpsManager::class.java.getMethod("setMode", String::class.java, Int::class.javaPrimitiveType, String::class.java, Int::class.javaPrimitiveType)
+                .invoke(ops, AppOpsManager.OPSTR_MOCK_LOCATION, Process.myUid(), context.packageName, AppOpsManager.MODE_ALLOWED)
+            check(context)
+        }.getOrDefault(false)
+
+        private fun check(context: Context): Boolean = runCatching {
             val ops = context.getSystemService(AppOpsManager::class.java)
             val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) ops.unsafeCheckOpNoThrow(AppOpsManager.OPSTR_MOCK_LOCATION, Process.myUid(), context.packageName)
                 else @Suppress("DEPRECATION") ops.checkOpNoThrow(AppOpsManager.OPSTR_MOCK_LOCATION, Process.myUid(), context.packageName)
