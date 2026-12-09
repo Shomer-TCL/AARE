@@ -3,10 +3,13 @@ package net.prototux.aare.service
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import net.prototux.aare.cert.CertificateUpdates
 
-/** Re-arms wireless listening after a reboot, if the user enabled it. */
+/** After a reboot: fetches or renews Android Auto's certificate if due, with no UI. */
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action == Intent.ACTION_BOOT_COMPLETED) ProjectionService.startIdleIfEnabled(context)
+        if (intent.action == Intent.ACTION_BOOT_COMPLETED || intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) {
+            CertificateUpdates.refresh(context)
+        }
     }
 }

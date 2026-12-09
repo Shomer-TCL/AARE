@@ -22,7 +22,6 @@ import android.os.SystemClock
 import android.provider.ContactsContract
 import android.telephony.TelephonyManager
 import android.util.Log
-import androidx.core.content.ContextCompat
 import com.google.protobuf.ByteString
 import net.prototux.aare.aap.AapSession
 import net.prototux.aare.aap.channels.PhoneStatusChannel
@@ -94,15 +93,16 @@ class PhoneStatusBridge(
     fun start() {
         running = true
         // Both are system broadcasts; the battery one is sticky, so the current level comes at once.
-        runCatching { ContextCompat.registerReceiver(context, batteryReceiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED), null, handler, ContextCompat.RECEIVER_EXPORTED) }
+        runCatching { context.registerReceiver(batteryReceiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED), null, handler) }
             .onFailure { Log.w(TAG, "no battery updates", it) }
-        runCatching { ContextCompat.registerReceiver(context, callReceiver, IntentFilter(TelephonyManager.ACTION_PHONE_STATE_CHANGED), null, handler, ContextCompat.RECEIVER_EXPORTED) }
+        runCatching { context.registerReceiver(callReceiver, IntentFilter(TelephonyManager.ACTION_PHONE_STATE_CHANGED), null, handler) }
             .onFailure { Log.w(TAG, "no call-state broadcasts", it) }
         handler.post(tick)
     }
 
     fun stop() {
         running = false
+        CallScreen.update(TelephonyManager.CALL_STATE_IDLE, null)
         runCatching { context.unregisterReceiver(batteryReceiver) }
         runCatching { context.unregisterReceiver(callReceiver) }
         handler.removeCallbacksAndMessages(null)
@@ -163,7 +163,6 @@ class PhoneStatusBridge(
 
     private fun refresh() {
         if (!running || aap.isClosed) return
-        val ch = channel ?: return
         val state = Calls.state(context)
         val now = SystemClock.elapsedRealtime()
         if (state != callState) {
@@ -186,6 +185,10 @@ class PhoneStatusBridge(
         }
         if (state == TelephonyManager.CALL_STATE_RINGING) heardNumber?.let { ringingNumber = it }
         else if (state == TelephonyManager.CALL_STATE_OFFHOOK && activeNumber == null) heardNumber?.let { activeNumber = it }
+        // The launcher's call screen on the car display.
+        val shownNumber = if (state == TelephonyManager.CALL_STATE_RINGING) ringingNumber else activeNumber
+        CallScreen.update(state, shownNumber?.let { n -> lookup(n)?.name ?: n })
+        val ch = channel ?: return
         val status = PhoneStatus.newBuilder()
         // A signal strength is always sent: no SIM (or no reading) is 0 bars.
         status.setSignalStrength(signal() ?: 0)
@@ -205,8 +208,7 @@ class PhoneStatusBridge(
         val number = if (ringing) ringingNumber else activeNumber
         val contact = number?.let(::lookup)
         number?.let { call.setCallerNumber(it) }
-        // Without contacts access, the dialer's call notification still names the caller.
-        (contact?.name ?: net.prototux.aare.notify.CarNotificationListener.caller.value)?.let { call.setCallerId(it) }
+        contact?.name?.let { call.setCallerId(it) }
         contact?.type?.let { call.setCallerNumberType(it) }
         contact?.photo?.let { call.setCallerThumbnail(ByteString.copyFrom(it)) }
         return call.build()

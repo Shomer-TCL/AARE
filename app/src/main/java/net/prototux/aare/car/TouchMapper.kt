@@ -5,7 +5,6 @@ import aap_protobuf.service.inputsource.message.TouchEventOuterClass.TouchEvent
 import android.os.SystemClock
 import android.view.InputDevice
 import android.view.MotionEvent
-import net.prototux.aare.car.calibration.TouchCalibration
 import kotlin.math.abs
 
 /**
@@ -33,8 +32,6 @@ import kotlin.math.abs
  * nothing lowered it.
  *
  * Output is clamped to the visible area so a stray report never dispatches off the surface.
- *
- * A [calibration] the user measured for this head unit replaces all of the above.
  */
 class TouchMapper(
     touchWidth: Int,
@@ -42,7 +39,6 @@ class TouchMapper(
     private val layout: ProjectionLayout,
     nativeWidth: Int = layout.visibleWidth,
     nativeHeight: Int = layout.visibleHeight,
-    private val calibration: TouchCalibration? = null,
 ) {
     private val visW = layout.visibleWidth.coerceAtLeast(1)
     private val visH = layout.visibleHeight.coerceAtLeast(1)
@@ -81,7 +77,7 @@ class TouchMapper(
     fun map(e: TouchEvent): MotionEvent? {
         val n = e.pointerDataCount
         if (n == 0) return null
-        if (calibration == null) for (i in 0 until n) observe(e.getPointerData(i).x, e.getPointerData(i).y)
+        for (i in 0 until n) observe(e.getPointerData(i).x, e.getPointerData(i).y)
         val now = SystemClock.uptimeMillis()
         val index = e.actionIndex.coerceIn(0, n - 1)
         val action = when (e.action) {
@@ -102,16 +98,8 @@ class TouchMapper(
         val coords = Array(n) { i ->
             val p = e.getPointerData(i)
             MotionEvent.PointerCoords().apply {
-                if (calibration != null) {
-                    // Raw values are uint32 on the wire.
-                    val rx = (p.x.toLong() and 0xffffffffL).toDouble()
-                    val ry = (p.y.toLong() and 0xffffffffL).toDouble()
-                    x = clampX((calibration.x(rx, ry) * layout.width).toFloat())
-                    y = clampY((calibration.y(rx, ry) * layout.height).toFloat())
-                } else {
-                    x = mapX(p.x)
-                    y = mapY(p.y)
-                }
+                x = mapX(p.x)
+                y = mapY(p.y)
                 pressure = 1f
                 size = 1f
             }

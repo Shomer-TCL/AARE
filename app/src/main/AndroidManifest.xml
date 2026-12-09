@@ -1,117 +1,62 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!--
+  AARE car launcher: Android Auto over USB, the chosen apps on a hidden display streamed to the car.
+  A platform-signed privileged app in the Shomer ROM: the privileged permissions below are granted
+  by rom/privapp-permissions-net.prototux.aare.xml, the signature ones by the platform key.
+-->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
-    <!-- Shizuku's own manifest asks for API 24; every call into it is already gated well above
-         that (SDK_INT >= 24, most >= 31/33 — see ShizukuProvider below and docs/decisions.md), so
-         this only lifts a static declaration the library doesn't actually need enforced here. -->
-    <uses-sdk tools:overrideLibrary="rikka.shizuku.api" />
-
-    <!--
-      Car App Library apps only accept hosts they trust. Apps built with androidx.car.app up to
-      1.8.0-beta01 also trust a host that holds this permission; on a phone no system package
-      defines it, so we define it (normal protection) and hold it. Newer library versions ignore it
-      on phones: those apps need our signing digest in their allow-list instead (see docs).
-    -->
+    <!-- Who may read and choose the car apps: the platform (shomer-settings) and privileged apps. -->
     <permission
-        android:name="android.car.permission.TEMPLATE_RENDERER"
-        android:protectionLevel="normal"
-        tools:ignore="ReservedSystemPermission" />
-    <uses-permission android:name="android.car.permission.TEMPLATE_RENDERER" />
+        android:name="net.prototux.aare.permission.CAR_APPS"
+        android:label="Choose the apps shown in the car"
+        android:protectionLevel="signature|privileged" />
 
+    <!-- Android Auto's certificate, downloaded and renewed in the background. Nothing else goes online. -->
     <uses-permission android:name="android.permission.INTERNET" />
-    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
-    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
-    <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
-    <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
-    <uses-permission android:name="android.permission.NEARBY_WIFI_DEVICES"
-        android:usesPermissionFlags="neverForLocation" />
-    <!-- Android 17: reaching the head unit's address on its Wi-Fi (or the LAN) needs this, else
-         connections time out silently. -->
-    <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
-    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
-    <uses-permission android:name="android.permission.BLUETOOTH_SCAN"
-        android:usesPermissionFlags="neverForLocation" />
-    <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
-    <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />
-    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
-    <!-- Opt-in, granted only by the user in the app's settings ("Allow all the time"): lets the
-         location foreground type through when AARE was started in the background (#329). -->
-    <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
-    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
-    <!-- Lists AARE under Developer options > Select mock location app: the car's GPS as the
-         phone's location while connected (car/PhoneLocationFeed). -->
-    <uses-permission android:name="android.permission.ACCESS_MOCK_LOCATION"
-        tools:ignore="MockLocation,ProtectedPermissions" />
-    <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
-    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-    <!-- Do Not Disturb while driving (car/DrivingMode), once the user allows it. -->
-    <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
-    <!--
-      One-tap wireless (Android 13+, opt-in: the user associates a car as a companion device).
-      Presence: Android tells CarPresenceService when that car's Bluetooth connects. Foreground
-      services from the background: so that start isn't refused while the phone sits in a pocket.
-    -->
-    <uses-permission android:name="android.permission.REQUEST_OBSERVE_COMPANION_DEVICE_PRESENCE" />
-    <uses-permission android:name="android.permission.REQUEST_COMPANION_START_FOREGROUND_SERVICES_FROM_BACKGROUND" />
+    <uses-permission android:name="android.permission.DISABLE_KEYGUARD" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- The car's screen: a trusted hidden display, the car's touches and keys, the overlay
+         (home button, call bar), stopping what ran there. -->
+    <uses-permission android:name="android.permission.ADD_TRUSTED_DISPLAY" tools:ignore="ProtectedPermissions" />
+    <uses-permission android:name="android.permission.INTERNAL_SYSTEM_WINDOW" tools:ignore="ProtectedPermissions" />
+    <uses-permission android:name="android.permission.INJECT_EVENTS" tools:ignore="ProtectedPermissions" />
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <uses-permission android:name="android.permission.FORCE_STOP_PACKAGES" tools:ignore="ProtectedPermissions" />
+    <uses-permission android:name="android.permission.DEVICE_POWER" tools:ignore="ProtectedPermissions" />
+    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" tools:ignore="QueryAllPackagesPermission" />
+    <!-- The car's night mode for the apps on it. -->
+    <uses-permission android:name="android.permission.MODIFY_DAY_NIGHT_MODE" tools:ignore="ProtectedPermissions" />
+    <!-- Navigation voice to the car's speakers, through an audio policy. -->
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_ROUTING" tools:ignore="ProtectedPermissions" />
+    <uses-permission android:name="android.permission.CAPTURE_AUDIO_OUTPUT" tools:ignore="ProtectedPermissions" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <!-- The car's GPS as the phone's location (a test provider, allowed through app ops). -->
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_MOCK_LOCATION" tools:ignore="MockLocation,ProtectedPermissions" />
+    <uses-permission android:name="android.permission.UPDATE_APP_OPS_STATS" tools:ignore="ProtectedPermissions" />
+    <uses-permission android:name="android.permission.MANAGE_APP_OPS_MODES" tools:ignore="ProtectedPermissions" />
+    <!-- The car's call screen: who calls, answer and end from the car. -->
     <uses-permission android:name="android.permission.READ_PHONE_STATE" />
-    <!-- The car's Phone app: recent calls, contacts, placing calls (through the car's Bluetooth). -->
-    <uses-permission android:name="android.permission.CALL_PHONE" />
     <uses-permission android:name="android.permission.READ_CALL_LOG" />
     <uses-permission android:name="android.permission.READ_CONTACTS" />
-    <!-- The next calendar event on the car's dashboard. -->
-    <uses-permission android:name="android.permission.READ_CALENDAR" />
     <uses-permission android:name="android.permission.ANSWER_PHONE_CALLS" />
-    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
-    <!-- Only granted when AARE is installed as a privileged app (tools/magisk): car audio like
-         Android Auto, through an audio policy. Ignored on a normal install. -->
-    <uses-permission android:name="android.permission.MODIFY_AUDIO_ROUTING"
-        tools:ignore="ProtectedPermissions" />
-    <uses-permission android:name="android.permission.CAPTURE_AUDIO_OUTPUT"
-        tools:ignore="ProtectedPermissions" />
-    <!-- Car apps are found by querying their services. -->
-    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES"
-        tools:ignore="QueryAllPackagesPermission" />
-    <!-- Car apps declare these; we only use them, Android Auto defines them when installed. -->
-    <uses-permission android:name="androidx.car.app.ACCESS_SURFACE" />
-    <uses-permission android:name="androidx.car.app.NAVIGATION_TEMPLATES" />
-    <uses-permission android:name="androidx.car.app.MAP_TEMPLATES" />
+    <!-- Pairing with the car's Bluetooth without a dialog. -->
+    <uses-permission android:name="android.permission.BLUETOOTH" />
+    <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" />
+    <uses-permission android:name="android.permission.BLUETOOTH_PRIVILEGED" tools:ignore="ProtectedPermissions" />
 
     <uses-feature android:name="android.hardware.usb.accessory" android:required="false" />
     <uses-feature android:name="android.hardware.bluetooth" android:required="false" />
-    <uses-feature android:name="android.hardware.wifi" android:required="false" />
-    <uses-feature android:name="android.software.companion_device_setup" android:required="false" />
 
     <application
-        android:name=".AareApp"
         android:allowBackup="false"
-        android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
-        android:supportsRtl="true"
         android:theme="@style/Theme.Aare">
-
-        <activity
-            android:name=".ui.MainActivity"
-            android:exported="true"
-            android:launchMode="singleTask">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
-        </activity>
-
-        <activity
-            android:name=".ui.CarPreviewActivity"
-            android:exported="false"
-            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"
-            android:theme="@style/Theme.Aare" />
 
         <!-- Wired head units switch the phone to accessory mode with these strings. -->
         <activity
@@ -129,106 +74,36 @@
                 android:resource="@xml/accessory_filter" />
         </activity>
 
+        <!-- The launcher on the car's screen: never on the phone. -->
+        <activity
+            android:name=".launcher.CarLauncherActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTask"
+            android:resizeableActivity="true"
+            android:taskAffinity=".car"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|density|uiMode|keyboard|keyboardHidden|navigation"
+            android:theme="@style/Theme.Aare.Car" />
+
         <service
             android:name=".service.ProjectionService"
             android:exported="false"
-            android:foregroundServiceType="connectedDevice|mediaProjection|microphone|location" />
-
-        <service
-            android:name=".notify.CarNotificationListener"
-            android:exported="true"
-            android:label="@string/app_name"
-            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
-            <intent-filter>
-                <action android:name="android.service.notification.NotificationListenerService" />
-            </intent-filter>
-        </service>
-
-        <!-- Car tools for the voice assistant (CarControlProvider checks the caller). -->
-        <provider
-            android:name=".host.CarControlProvider"
-            android:authorities="net.prototux.aare.car"
-            android:exported="true" />
-
-        <!-- aare:// links in an assistant's reply (a notification action, a link in its app): see
-             docs/assistant-links.md. Exported so the assistant can start it, but not BROWSABLE: no
-             web page (AARE's own browser included) can open it. The activity also refuses any
-             caller but the chosen assistant. -->
-        <activity
-            android:name=".host.AssistantLinkActivity"
-            android:exported="true"
-            android:excludeFromRecents="true"
-            android:noHistory="true"
-            android:taskAffinity=""
-            android:theme="@android:style/Theme.Translucent.NoTitleBar">
-            <intent-filter>
-                <action android:name="android.intent.action.VIEW" />
-                <category android:name="android.intent.category.DEFAULT" />
-                <data android:scheme="aare" />
-            </intent-filter>
-        </activity>
-
-        <!-- Shizuku (adb rights without root): car audio including navigation voice. Its own
-             manifest needs API 24 (overridden above); disabled below that so the provider never
-             starts with the app there, matching what its code already needs. -->
-        <provider
-            android:name="rikka.shizuku.ShizukuProvider"
-            android:authorities="${applicationId}.shizuku"
-            android:enabled="@bool/shizuku_provider_enabled"
-            android:exported="true"
-            android:multiprocess="false"
-            android:permission="android.permission.INTERACT_ACROSS_USERS_FULL"
-            tools:targetApi="24" />
-
-        <!-- Optional: touch for the phone screen shown in the car. -->
-        <service
-            android:name=".mirror.MirrorTouchService"
-            android:exported="true"
-            android:label="@string/app_name"
-            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
-            <intent-filter>
-                <action android:name="android.accessibilityservice.AccessibilityService" />
-            </intent-filter>
-            <meta-data
-                android:name="android.accessibilityservice"
-                android:resource="@xml/mirror_touch_service" />
-        </service>
-
-        <!-- A paired head unit with wireless Android Auto connected over Bluetooth. No
-             android:permission: both actions are protected system broadcasts, and BLUETOOTH_CONNECT
-             does not exist below API 31, so requiring it of the sender blocked delivery on 8-11. -->
-        <!-- Started by Android when an associated car's Bluetooth connects (Android 13+ only). -->
-        <service
-            android:name=".transport.wireless.CarPresenceService"
-            android:enabled="@bool/companion_presence"
-            android:exported="true"
-            android:permission="android.permission.BIND_COMPANION_DEVICE_SERVICE"
-            tools:targetApi="33">
-            <intent-filter>
-                <action android:name="android.companion.CompanionDeviceService" />
-            </intent-filter>
-        </service>
-
-        <receiver
-            android:name=".service.WirelessReceiver"
-            android:exported="true">
-            <intent-filter>
-                <action android:name="android.bluetooth.device.action.ACL_CONNECTED" />
-                <action android:name="android.bluetooth.device.action.UUID" />
-            </intent-filter>
-        </receiver>
+            android:foregroundServiceType="connectedDevice" />
 
         <receiver
             android:name=".service.BootReceiver"
-            android:exported="false">
+            android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
         </receiver>
 
-        <!-- "Trust" on the "New head unit" notification. -->
-        <receiver
-            android:name=".service.TrustReceiver"
-            android:exported="false" />
+        <!-- The car apps list and the car's state, for shomer-settings. -->
+        <provider
+            android:name=".launcher.CarAppsProvider"
+            android:authorities="net.prototux.aare.carapps"
+            android:exported="true"
+            android:permission="net.prototux.aare.permission.CAR_APPS" />
     </application>
 </manifest>

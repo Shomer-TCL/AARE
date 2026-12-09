@@ -1,0 +1,25 @@
+// AARE car launcher as a privileged, platform-signed app in the Shomer ROM.
+// Put the release APK next to this file as AARE.apk (see README.md).
+android_app_import {
+    name: "AARE",
+    apk: "AARE.apk",
+    certificate: "platform",
+    privileged: true,
+    dex_preopt: { enabled: false },
+    required: [
+        "privapp-permissions-net.prototux.aare.xml",
+        "android.software.activities_on_secondary_displays.xml",
+    ],
+}
+
+prebuilt_etc {
+    name: "privapp-permissions-net.prototux.aare.xml",
+    src: "privapp-permissions-net.prototux.aare.xml",
+    sub_dir: "permissions",
+}
+
+prebuilt_etc {
+    name: "android.software.activities_on_secondary_displays.xml",
+    src: "android.software.activities_on_secondary_displays.xml",
+    sub_dir: "permissions",
+}
