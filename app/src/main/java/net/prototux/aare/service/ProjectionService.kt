@@ -43,8 +43,9 @@ class ProjectionService : Service() {
     private var usbOpenGeneration = 0L
     private var usbRetries = 0
     private var permissionPending: UsbAccessory? = null
-    private var permissionGeneration = 0L
+    private var permissionGeneration = SystemClock.elapsedRealtimeNanos()
     private var permissionReceiver: BroadcastReceiver? = null
+    private var permissionCallback: PendingIntent? = null
     private var wakeLock: PowerManager.WakeLock? = null
     @Suppress("DEPRECATION")
     private var keyguardLock: KeyguardManager.KeyguardLock? = null
@@ -76,6 +77,7 @@ class ProjectionService : Service() {
         connected = false
         main.removeCallbacksAndMessages(null)
         session?.stop(); session = null
+        clearPermissionRequest()
         permissionReceiver?.let { runCatching { unregisterReceiver(it) } }
         releaseLocks()
         super.onDestroy()
@@ -89,6 +91,8 @@ class ProjectionService : Service() {
         val generation = ++usbOpenGeneration
         val usb = getSystemService(UsbManager::class.java)
         if (!usb.hasPermission(acc)) { requestPermission(usb, acc); return }
+        // A later attach can arrive with permission while a previous dialog is still open.
+        clearPermissionRequest()
         val transport = runCatching { UsbAccessoryTransport(usb, acc) }.getOrElse { e ->
             // Opening right after the attach can fail; one more try after 500 ms works.
             if (retryOpen) {
@@ -117,19 +121,30 @@ class ProjectionService : Service() {
         s.start()
     }
 
+    private fun clearPermissionRequest() {
+        permissionPending = null
+        permissionCallback?.cancel()
+        permissionCallback = null
+    }
+
     /** The system's USB permission dialog; [openUsb] runs again once granted. */
     private fun requestPermission(usb: UsbManager, acc: UsbAccessory) {
         if (same(permissionPending, acc)) return
+        clearPermissionRequest()
         permissionPending = acc
         val generation = ++permissionGeneration
         if (permissionReceiver == null) {
             val r = object : BroadcastReceiver() {
                 override fun onReceive(context: Context, intent: Intent) {
-                    if (intent.action != ACTION_USB_PERMISSION || destroyed) return
+                    if (intent.action != ACTION_USB_PERMISSION || destroyed ||
+                        intent.getLongExtra(EXTRA_PERMISSION_GENERATION, Long.MIN_VALUE) != permissionGeneration
+                    ) return
+                    val pending = permissionPending ?: return
                     @Suppress("DEPRECATION")
-                    val a = intent.getParcelableExtra<UsbAccessory>(UsbManager.EXTRA_ACCESSORY) ?: permissionPending
-                    permissionPending = null
-                    if (a != null && (intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false) || usb.hasPermission(a))) {
+                    val a = intent.getParcelableExtra<UsbAccessory>(UsbManager.EXTRA_ACCESSORY) ?: pending
+                    if (!same(pending, a)) return
+                    clearPermissionRequest()
+                    if (intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false) || usb.hasPermission(a)) {
                         log("USB: permission granted")
                         if (session == null) openUsb(a)
                     } else {
@@ -142,11 +157,14 @@ class ProjectionService : Service() {
             registerReceiver(r, IntentFilter(ACTION_USB_PERMISSION))
             permissionReceiver = r
         }
-        val pi = PendingIntent.getBroadcast(this, 0, Intent(ACTION_USB_PERMISSION).setPackage(packageName), PendingIntent.FLAG_UPDATE_CURRENT)
+        val callback = Intent(ACTION_USB_PERMISSION).setPackage(packageName)
+            .putExtra(EXTRA_PERMISSION_GENERATION, generation)
+        val pi = PendingIntent.getBroadcast(this, generation.toInt(), callback, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_ONE_SHOT)
+        permissionCallback = pi
         log("USB: asking for permission to use the accessory")
         fun abandonPending() {
             if (destroyed || permissionGeneration != generation || !same(permissionPending, acc)) return
-            permissionPending = null
+            clearPermissionRequest()
             if (session == null && same(accessory, acc)) accessory = null
             scheduleIdleStop()
         }
@@ -272,6 +290,7 @@ class ProjectionService : Service() {
         private const val USB_RETRY_RESET_MS = 60_000L
         const val ACTION_USB = "net.prototux.aare.USB"
         const val ACTION_USB_PERMISSION = "net.prototux.aare.USB_PERMISSION"
+        private const val EXTRA_PERMISSION_GENERATION = "net.prototux.aare.extra.USB_PERMISSION_GENERATION"
         const val ACTION_STOP = "net.prototux.aare.STOP"
 
         /** A car is connected (or connecting): certificate updates wait. */

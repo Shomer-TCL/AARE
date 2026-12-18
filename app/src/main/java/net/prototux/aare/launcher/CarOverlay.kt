@@ -22,7 +22,11 @@ import net.prototux.aare.video.CarDisplay
  * Windows on the car screen above every app: a small home button (hidden while the launcher shows)
  * and the call screen (caller, Answer, End) while a call rings or is on. Main thread.
  */
-class CarOverlay(context: Context, private val car: CarDisplay) {
+class CarOverlay(
+    context: Context,
+    private val car: CarDisplay,
+    private val isCurrentSession: () -> Boolean,
+) {
     private val ctx: Context = run {
         val d = context.getSystemService(DisplayManager::class.java).getDisplay(car.id)
         val dc = context.createDisplayContext(d)
@@ -36,7 +40,7 @@ class CarOverlay(context: Context, private val car: CarDisplay) {
     private var homeWanted = true
     private var closed = false
     private val calls = object : CallScreen.Listener {
-        override fun onCall(state: Int, who: String?) { if (!closed) showCall(state, who) }
+        override fun onCall(state: Int, who: String?) { if (ownsOverlay()) showCall(state, who) }
     }
 
     init {
@@ -46,7 +50,10 @@ class CarOverlay(context: Context, private val car: CarDisplay) {
         setHomeVisible(false)
     }
 
+    private fun ownsOverlay() = !closed && current === this && isCurrentSession()
+
     fun setHomeVisible(show: Boolean) {
+        if (!ownsOverlay()) return
         homeWanted = show
         val want = show && call == null
         if (want && home == null) {
@@ -55,7 +62,7 @@ class CarOverlay(context: Context, private val car: CarDisplay) {
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 26f)
                 setTextColor(Color.WHITE)
                 background = round(Color.argb(200, 30, 34, 40))
-                setOnClickListener { car.home() }
+                setOnClickListener { if (ownsOverlay()) car.home() }
             }
             if (add(button, dp(64), dp(64), Gravity.BOTTOM or Gravity.START, focusable = false)) home = button
         } else if (!want) {
@@ -104,7 +111,7 @@ class CarOverlay(context: Context, private val car: CarDisplay) {
         setTextColor(Color.WHITE)
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
         background = round(color)
-        setOnClickListener { onClick() }
+        setOnClickListener { if (ownsOverlay()) onClick() }
     }
 
     private fun round(color: Int) = GradientDrawable().apply { setColor(color); cornerRadius = dp(32).toFloat() }

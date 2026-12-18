@@ -87,10 +87,14 @@ class CarLauncherActivity : Activity() {
     }
 
     fun refresh() {
+        if (isFinishing || isDestroyed || !::grid.isInitialized) return
+        val selectedPackage = apps.getOrNull(grid.selectedItemPosition)?.activityInfo?.packageName
         apps = CarApps.shown(this)
         empty.visibility = if (apps.isEmpty()) View.VISIBLE else View.GONE
         grid.visibility = if (apps.isEmpty()) View.GONE else View.VISIBLE
         grid.adapter = Adapter()
+        val position = apps.indexOfFirst { it.activityInfo.packageName == selectedPackage }
+        if (position >= 0) grid.setSelection(position)
     }
 
     private inner class Adapter : BaseAdapter() {

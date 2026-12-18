@@ -323,7 +323,7 @@ class CarSession(
             val nd = CarDisplay(context, w, h, dpi, enc.inputSurface)
             display = nd
             CarState.displayId = nd.id
-            overlay = CarOverlay(context, nd)
+            overlay = CarOverlay(context, nd, ::ownsSharedState)
             nd.home()
         }
         lastFrameMs = SystemClock.elapsedRealtime()
