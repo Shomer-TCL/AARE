@@ -96,6 +96,16 @@ class CarSession(
     @Volatile private var audioOut: CarAudioOut? = null
     private var guidanceConfig: AudioConfiguration? = null
     private val locationFeed = PhoneLocationFeed(context)
+    private val locationLock = Any()
+    private var pendingLocation: Location? = null
+    private var locationPosted = false
+    private val publishLocation = Runnable {
+        val fix = synchronized(locationLock) {
+            locationPosted = false
+            pendingLocation.also { pendingLocation = null }
+        }
+        if (fix != null && ownsSharedState()) locationFeed.push(fix)
+    }
     private val audioFocus = CarAudioFocus({ type, priority -> aap.requestAudioFocus(type, priority) },
         object : CarAudioFocus.Scheduler {
             override fun at(timeMs: Long, task: Runnable) { main.postAtTime(task, timeMs) }
@@ -428,13 +438,20 @@ class CarSession(
                     time = System.currentTimeMillis()
                     elapsedRealtimeNanos = SystemClock.elapsedRealtimeNanos()
                 }
-                main.post { if (ownsSharedState()) locationFeed.push(fix) }
+                enqueueLocation(fix)
             }
             batch.nightModeDataList.lastOrNull()?.let { n -> main.post { if (ownsSharedState()) setNight(n.nightMode) } }
             batch.drivingStatusDataList.lastOrNull()?.let { d ->
                 main.post { if (ownsSharedState()) CarState.driving = d.status != 0 }
             }
         }
+    }
+
+    // A busy main thread only needs the latest unsent fix, not a queue of old positions.
+    private fun enqueueLocation(fix: Location) = synchronized<Unit>(locationLock) {
+        if (!ownsSharedState()) return@synchronized
+        pendingLocation = fix
+        if (!locationPosted) locationPosted = main.post(publishLocation)
     }
 
     /** The car's lights: apps on its screen (and the phone) follow its day and night. */
@@ -496,22 +513,41 @@ class CarSession(
         if (closed) return
         closed = true
         main.removeCallbacks(videoFocusCheck)
-        inputTarget = null
-        overlay?.close(); overlay = null
-        // Every app opened on the car is stopped, then the display goes.
-        display?.release(); display = null
-        teardownVideo()
-        stopGuidance()
-        audioFocus.close()
-        phoneBridge?.stop(); phoneBridge = null
-        btPairing?.stop(); btPairing = null
-        locationFeed.close()
-        uiModeBefore?.let { m -> runCatching { context.getSystemService(UiModeManager::class.java)?.nightMode = m } }
-        if (current === this) {
-            CallScreen.update(TelephonyManager.CALL_STATE_IDLE, null)
-            CarState.reset()
-            current = null
+        synchronized(locationLock) {
+            main.removeCallbacks(publishLocation)
+            pendingLocation = null
+            locationPosted = false
         }
+        inputTarget = null
+        var interrupted = false
+        fun cleanup(name: String, action: () -> Unit) {
+            try {
+                action()
+            } catch (failure: Exception) {
+                Log.w(TAG, "car session cleanup: $name (${failure.javaClass.simpleName})")
+                if (failure is InterruptedException) interrupted = true
+            }
+        }
+        val formerOverlay = overlay.also { overlay = null }
+        cleanup("overlay") { formerOverlay?.close() }
+        // Every app opened on the car is stopped, then the display goes.
+        val formerDisplay = display.also { display = null }
+        cleanup("display") { formerDisplay?.release() }
+        cleanup("video encoder") { teardownVideo() }
+        cleanup("guidance capture") { stopGuidance() }
+        cleanup("audio focus") { audioFocus.close() }
+        val formerPhoneBridge = phoneBridge.also { phoneBridge = null }
+        cleanup("phone status") { formerPhoneBridge?.stop() }
+        val formerPairing = btPairing.also { btPairing = null }
+        cleanup("Bluetooth bridge") { formerPairing?.stop() }
+        cleanup("location providers") { locationFeed.close() }
+        uiModeBefore?.let { m -> cleanup("night mode") { context.getSystemService(UiModeManager::class.java)?.nightMode = m } }
+        if (current === this) {
+            current = null
+            CarState.reset()
+            CallScreen.update(TelephonyManager.CALL_STATE_IDLE, null)
+        }
+        if (interrupted) Thread.currentThread().interrupt()
     }
 
     // ------------------------------------------------------------------ phone
