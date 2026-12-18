@@ -40,6 +40,7 @@ class ProjectionService : Service() {
     private var session: CarSession? = null
     private var sessionStart = 0L
     private var accessory: UsbAccessory? = null
+    private var usbOpenGeneration = 0L
     private var usbRetries = 0
     private var permissionPending: UsbAccessory? = null
     private var permissionGeneration = 0L
@@ -85,13 +86,18 @@ class ProjectionService : Service() {
     private fun openUsb(acc: UsbAccessory, retryOpen: Boolean = true) {
         if (session != null && same(accessory, acc)) { log("USB: already connected to this head unit"); return }
         accessory = acc
+        val generation = ++usbOpenGeneration
         val usb = getSystemService(UsbManager::class.java)
         if (!usb.hasPermission(acc)) { requestPermission(usb, acc); return }
         val transport = runCatching { UsbAccessoryTransport(usb, acc) }.getOrElse { e ->
             // Opening right after the attach can fail; one more try after 500 ms works.
             if (retryOpen) {
                 log("USB: ${e.message}; trying again in 500 ms")
-                main.postDelayed({ if (session == null && same(accessory, acc)) openUsb(acc, retryOpen = false) }, 500)
+                main.postDelayed({
+                    if (!destroyed && usbOpenGeneration == generation && session == null &&
+                        permissionPending == null && same(accessory, acc)
+                    ) openUsb(acc, retryOpen = false)
+                }, 500)
             } else {
                 log("USB: ${e.message}")
                 // With no session, a failed open must not keep the idle service alive.
@@ -187,7 +193,8 @@ class ProjectionService : Service() {
             if (SystemClock.elapsedRealtime() - sessionStart > USB_RETRY_RESET_MS) usbRetries = 0
             val acc = accessory
             if (acc != null && usbRetries++ < 3) {
-                main.postDelayed({ retryUsb(acc) }, if (certificateRefusal != null) 1_000L else 2_000L)
+                val generation = usbOpenGeneration
+                main.postDelayed({ retryUsb(acc, generation) }, if (certificateRefusal != null) 1_000L else 2_000L)
             } else {
                 accessory = null
                 usbRetries = 0
@@ -197,8 +204,10 @@ class ProjectionService : Service() {
     }
 
     /** After a drop: the same head unit still attached (or back) is opened again. */
-    private fun retryUsb(wanted: UsbAccessory) {
-        if (destroyed || session != null) return
+    private fun retryUsb(wanted: UsbAccessory, generation: Long) {
+        if (destroyed || session != null || permissionPending != null || usbOpenGeneration != generation ||
+            !same(accessory, wanted)
+        ) return
         val back = runCatching { getSystemService(UsbManager::class.java).accessoryList?.firstOrNull { same(it, wanted) } }.getOrNull()
         if (back != null) openUsb(back) else { log("USB: head unit gone"); accessory = null; usbRetries = 0; scheduleIdleStop() }
     }
