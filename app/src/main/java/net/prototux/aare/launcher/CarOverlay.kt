@@ -35,10 +35,8 @@ class CarOverlay(context: Context, private val car: CarDisplay) {
     private var answer: Button? = null
     private var homeWanted = true
     private var closed = false
-    private val main = android.os.Handler(android.os.Looper.getMainLooper())
-
     private val calls = object : CallScreen.Listener {
-        override fun onCall(state: Int, who: String?) { main.post { if (!closed) showCall(state, who) } }
+        override fun onCall(state: Int, who: String?) { if (!closed) showCall(state, who) }
     }
 
     init {
@@ -52,13 +50,14 @@ class CarOverlay(context: Context, private val car: CarDisplay) {
         homeWanted = show
         val want = show && call == null
         if (want && home == null) {
-            home = Button(ctx).apply {
+            val button = Button(ctx).apply {
                 text = "⌂"
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 26f)
                 setTextColor(Color.WHITE)
                 background = round(Color.argb(200, 30, 34, 40))
                 setOnClickListener { car.home() }
-            }.also { add(it, dp(64), dp(64), Gravity.BOTTOM or Gravity.START, focusable = false) }
+            }
+            if (add(button, dp(64), dp(64), Gravity.BOTTOM or Gravity.START, focusable = false)) home = button
         } else if (!want) {
             home?.let { remove(it) }; home = null
         }
@@ -79,7 +78,7 @@ class CarOverlay(context: Context, private val car: CarDisplay) {
             }
             val ans = button("Answer", Color.rgb(30, 150, 70)) { Calls.answer(ctx) }
             val end = button("End", Color.rgb(200, 40, 40)) { Calls.end(ctx) }
-            call = LinearLayout(ctx).apply {
+            val panel = LinearLayout(ctx).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
                 setPadding(dp(20), dp(12), dp(20), dp(12))
@@ -87,7 +86,12 @@ class CarOverlay(context: Context, private val car: CarDisplay) {
                 addView(name, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
                 addView(ans, LinearLayout.LayoutParams(dp(140), dp(64)).apply { marginEnd = dp(12) })
                 addView(end, LinearLayout.LayoutParams(dp(140), dp(64)))
-            }.also { add(it, WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.WRAP_CONTENT, Gravity.TOP, focusable = false) }
+            }
+            if (!add(panel, WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.WRAP_CONTENT, Gravity.TOP, focusable = false)) {
+                setHomeVisible(homeWanted)
+                return
+            }
+            call = panel
             callName = name; answer = ans
         }
         val ringing = state == TelephonyManager.CALL_STATE_RINGING
@@ -105,13 +109,15 @@ class CarOverlay(context: Context, private val car: CarDisplay) {
 
     private fun round(color: Int) = GradientDrawable().apply { setColor(color); cornerRadius = dp(32).toFloat() }
 
-    private fun add(v: View, w: Int, h: Int, gravity: Int, focusable: Boolean) {
+    private fun add(v: View, w: Int, h: Int, gravity: Int, focusable: Boolean): Boolean {
         val lp = WindowManager.LayoutParams(
             w, h, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             (if (focusable) 0 else WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE) or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT,
         ).apply { this.gravity = gravity; x = dp(16); y = dp(16) }
-        runCatching { wm.addView(v, lp) }.onFailure { DiagLog.add("car overlay: can't show (${it.message})") }
+        return runCatching { wm.addView(v, lp) }
+            .onFailure { DiagLog.add("car overlay: can't show (${it.message})") }
+            .isSuccess
     }
 
     private fun remove(v: View) { runCatching { wm.removeViewImmediate(v) } }

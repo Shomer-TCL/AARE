@@ -38,7 +38,7 @@ class CarDisplay(private val context: Context, val width: Int, val height: Int, 
     val id: Int
     /** Packages opened on the car (not the launcher): force-stopped when the car goes. */
     private val opened = LinkedHashSet<String>()
-    private var released = false
+    @Volatile private var released = false
     private val wake: PowerManager.WakeLock
 
     /**
@@ -67,10 +67,21 @@ class CarDisplay(private val context: Context, val width: Int, val height: Int, 
         id = display.display.displayId
         DiagLog.add("car display #$id ${width}x$height ${dpi}dpi")
         showImeHere()
-        @Suppress("DEPRECATION")
-        wake = context.getSystemService(PowerManager::class.java)
-            .newWakeLock(PowerManager.SCREEN_DIM_WAKE_LOCK, "aare:car").apply { setReferenceCounted(false); acquire() }
-        context.registerReceiver(screenOff, IntentFilter(Intent.ACTION_SCREEN_OFF))
+        var pendingWake: PowerManager.WakeLock? = null
+        try {
+            @Suppress("DEPRECATION")
+            val lock = context.getSystemService(PowerManager::class.java)
+                .newWakeLock(PowerManager.SCREEN_DIM_WAKE_LOCK, "aare:car")
+            pendingWake = lock
+            lock.setReferenceCounted(false)
+            lock.acquire()
+            context.registerReceiver(screenOff, IntentFilter(Intent.ACTION_SCREEN_OFF))
+            wake = lock
+        } catch (e: Exception) {
+            runCatching { pendingWake?.let { if (it.isHeld) it.release() } }
+            runCatching { display.release() }
+            throw e
+        }
     }
 
     /** A restarted encoder's new surface: the display and its apps carry on. */
@@ -81,12 +92,13 @@ class CarDisplay(private val context: Context, val width: Int, val height: Int, 
         launch(Intent(context, CarLauncherActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP))
     }
 
-    /** Opens [pkg]'s main activity on the car screen. False if it has none. */
+    /** Opens [pkg]'s main activity on the car screen. False if it could not be launched. */
     fun open(pkg: String): Boolean {
         if (released) return false
         val intent = context.packageManager.getLaunchIntentForPackage(pkg) ?: return false
+        if (!launch(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED))) return false
         if (pkg != context.packageName) synchronized(opened) { opened += pkg }
-        return launch(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED))
+        return true
     }
 
     private fun launch(intent: Intent): Boolean = runCatching {
