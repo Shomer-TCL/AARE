@@ -370,6 +370,7 @@ class CarSession(
 
     /** One of the car's keys (main thread). Car-only keys act on key up. */
     private fun onKey(code: Int, down: Boolean, meta: Int) {
+        if (!ownsSharedState()) return
         val d = display ?: return
         when (code) {
             KeyEvent.KEYCODE_HOME -> if (!down) d.home()
