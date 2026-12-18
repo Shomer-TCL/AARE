@@ -150,7 +150,7 @@ class CarDisplay(private val context: Context, val width: Int, val height: Int, 
                 .onSuccess { DiagLog.add("car display: stopped $p") }
                 .onFailure { DiagLog.add("car display: can't stop $p: ${it.message}") }
         }
-        CarLauncherActivity.finishAll()
+        CarLauncherActivity.finishOnDisplay(id)
         runCatching { display.release() }
         runCatching { if (wake.isHeld) wake.release() }
     }

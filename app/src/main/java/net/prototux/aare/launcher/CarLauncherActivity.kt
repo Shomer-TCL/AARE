@@ -125,6 +125,10 @@ class CarLauncherActivity : Activity() {
         fun refreshAll() = instances.forEach { ref -> ref.get()?.let { a -> a.runOnUiThread { if (!a.isFinishing) a.refresh() } } }
 
         /** The car is gone. */
-        fun finishAll() = instances.forEach { ref -> ref.get()?.let { a -> a.runOnUiThread { a.finish() } } }
+        fun finishOnDisplay(displayId: Int) = instances.forEach { ref ->
+            ref.get()?.let { a ->
+                a.runOnUiThread { if (a.display?.displayId == displayId) a.finish() }
+            }
+        }
     }
 }

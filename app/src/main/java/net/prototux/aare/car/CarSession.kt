@@ -101,6 +101,7 @@ class CarSession(
         }, SystemClock::uptimeMillis)
     /** The night mode before the car set it, given back at the end (main thread). */
     private var uiModeBefore: Int? = null
+    private var appliedNightInThisSession = false
     @Volatile private var closed = false
     @Volatile var headUnitName: String = ""
         private set
@@ -109,6 +110,11 @@ class CarSession(
     private fun ownsSharedState() = !closed && current === this
 
     fun start() {
+        // Hand off the original phone setting; the old teardown must not restore it mid-drive.
+        current?.takeUnless { it === this }?.let { former ->
+            uiModeBefore = former.uiModeBefore
+            former.uiModeBefore = null
+        }
         current = this
         aap.start()
         listener.onStatus(this, "Connecting to the car")
@@ -400,12 +406,14 @@ class CarSession(
 
     /** The car's lights: apps on its screen (and the phone) follow its day and night. */
     private fun setNight(night: Boolean) {
-        if (CarState.night == night && uiModeBefore != null) return
+        if (CarState.night == night && appliedNightInThisSession) return
         CarState.night = night
+        appliedNightInThisSession = false
         val ui = context.getSystemService(UiModeManager::class.java) ?: return
         runCatching {
             if (uiModeBefore == null) uiModeBefore = ui.nightMode
             ui.nightMode = if (night) UiModeManager.MODE_NIGHT_YES else UiModeManager.MODE_NIGHT_NO
+            appliedNightInThisSession = true
         }.onFailure { DiagLog.add("night mode: can't set it (${it.message})") }
     }
 
