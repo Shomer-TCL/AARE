@@ -29,6 +29,8 @@ class CarAudioOut(
     /** elapsedRealtime, and its nanoseconds for the stream's timestamps: replaced in tests. */
     private val clock: () -> Long = SystemClock::elapsedRealtime,
     private val nanoClock: () -> Long = SystemClock::elapsedRealtimeNanos,
+    /** Runs on the worker after stream, focus, and source cleanup have been attempted. */
+    private val onStopped: () -> Unit = {},
 ) {
     interface Focus {
         /** About to play (true) or done (false). */
@@ -97,7 +99,11 @@ class CarAudioOut(
         } finally {
             running = false
             runCatching { source.release() }.onFailure { Log.w(TAG, "audio source release failed", it) }
-            if (failed) onFailed()
+            try {
+                if (failed) onFailed()
+            } finally {
+                onStopped()
+            }
         }
     }
 

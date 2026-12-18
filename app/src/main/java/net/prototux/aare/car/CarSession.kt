@@ -95,6 +95,8 @@ class CarSession(
     private var videoConfig: VideoConfiguration? = null
     @Volatile private var audioOut: CarAudioOut? = null
     private var guidanceConfig: AudioConfiguration? = null
+    private var retiringGuidance: CarAudioOut? = null
+    private var pendingGuidance: AudioConfiguration? = null
     private val locationFeed = PhoneLocationFeed(context)
     private val locationLock = Any()
     private var pendingLocation: Location? = null
@@ -482,9 +484,21 @@ class CarSession(
     private fun startGuidance(channel: AudioChannel, cfg: AudioConfiguration) {
         if (!ownsSharedState() || channel !== guidance || channel.config != cfg) return
         if (audioOut != null && guidanceConfig == cfg) return
-        stopGuidance()
-        // The reader can deliver another configuration while the former worker stops.
-        if (channel.config != cfg) return
+        if (retiringGuidance != null) {
+            pendingGuidance = cfg
+            return
+        }
+        val former = audioOut
+        if (former != null) {
+            // stop() has a bounded join. Do not share this channel/focus with a worker that
+            // is still waiting for its last PCM read or cleaning up its stream.
+            pendingGuidance = cfg
+            retiringGuidance = former
+            audioOut = null
+            guidanceConfig = null
+            former.stop()
+            return
+        }
         val source = AudioPolicySource(context, intArrayOf(USAGE_GUIDANCE), cfg.samplingRate, cfg.numberOfChannels)
         val silence = StartSilence.configured(false, true, aap.headUnitVersion?.first, null, null)
         DiagLog.add("car audio: navigation voice, ${cfg.samplingRate} Hz, ${cfg.numberOfChannels} ch")
@@ -496,6 +510,14 @@ class CarSession(
                 guidanceConfig = null
                 DiagLog.add("car audio: navigation voice failed (${source.failure})")
             }
+        }, onStopped = {
+            main.post {
+                if (!ownsSharedState() || retiringGuidance !== worker) return@post
+                retiringGuidance = null
+                val next = pendingGuidance
+                pendingGuidance = null
+                if (next != null) startGuidance(channel, next)
+            }
         })
         guidanceConfig = cfg
         audioOut = worker
@@ -506,6 +528,8 @@ class CarSession(
         val former = audioOut
         audioOut = null
         guidanceConfig = null
+        pendingGuidance = null
+        retiringGuidance = null
         former?.stop()
     }
 
