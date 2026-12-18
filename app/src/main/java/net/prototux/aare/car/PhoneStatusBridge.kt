@@ -49,6 +49,8 @@ class PhoneStatusBridge(
     private val handler = Handler(thread.looper)
     @Volatile private var running = false
 
+    private fun ownsBridge() = running && isCurrent() && !aap.isClosed
+
     private var lastBattery = -1
     private var lastCritical = false
     /** The first level heard and when (elapsedRealtime), to estimate the drain before Android 12. */
@@ -77,6 +79,7 @@ class PhoneStatusBridge(
     private val callReceiver = object : BroadcastReceiver() {
         @Suppress("DEPRECATION") // EXTRA_INCOMING_NUMBER: still the only number a non-dialer app gets
         override fun onReceive(c: Context, i: Intent) {
+            if (!ownsBridge()) return
             // Sent twice with READ_CALL_LOG, once with the number and once without. Only
             // associate the number with a matching live state in refresh().
             val observedState = when (i.getStringExtra(TelephonyManager.EXTRA_STATE)) {
@@ -90,10 +93,10 @@ class PhoneStatusBridge(
     }
     private val tick = object : Runnable {
         override fun run() {
-            if (!running) return
+            if (!ownsBridge()) return
             refresh()
             // Every second during a call, for its duration; otherwise just signal and availability.
-            handler.postDelayed(this, if (callState == TelephonyManager.CALL_STATE_IDLE) IDLE_TICK_MS else CALL_TICK_MS)
+            if (ownsBridge()) handler.postDelayed(this, if (callState == TelephonyManager.CALL_STATE_IDLE) IDLE_TICK_MS else CALL_TICK_MS)
         }
     }
 
@@ -118,7 +121,7 @@ class PhoneStatusBridge(
     /** The car's own call buttons. Called on the session's reader thread. */
     fun onInput(input: PhoneStatusInput) {
         main.post {
-            if (!running || !isCurrent() || aap.isClosed) return@post
+            if (!ownsBridge()) return@post
             val state = Calls.state(context)
             Log.i(TAG, "car phone input ${input.input.action} (call state $state)")
             when (input.input.action) {
@@ -136,7 +139,7 @@ class PhoneStatusBridge(
     // ------------------------------------------------------------------ battery
 
     private fun onBattery(i: Intent) {
-        if (!running) return
+        if (!ownsBridge()) return
         val level = i.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
         if (level < 0) return
         val scale = i.getIntExtra(BatteryManager.EXTRA_SCALE, 100).takeIf { it > 0 } ?: 100
@@ -147,7 +150,8 @@ class PhoneStatusBridge(
         lastBattery = percent
         lastCritical = critical
         if (firstBattery < 0) { firstBattery = percent; firstBatteryAtMs = SystemClock.elapsedRealtime() }
-        aap.sendBatteryStatus(percent, critical, timeRemainingS(percent))
+        val remaining = timeRemainingS(percent)
+        if (ownsBridge()) aap.sendBatteryStatus(percent, critical, remaining)
     }
 
     /**
@@ -169,7 +173,7 @@ class PhoneStatusBridge(
     // ------------------------------------------------------------------ calls and signal
 
     private fun refresh(observedState: Int? = null, observedNumber: String? = null) {
-        if (!running || aap.isClosed) return
+        if (!ownsBridge()) return
         val state = Calls.state(context)
         val liveNumber = observedNumber?.takeIf { observedState == state && it.isNotBlank() }
         val now = SystemClock.elapsedRealtime()
@@ -208,7 +212,7 @@ class PhoneStatusBridge(
         val shownNumber = if (state == TelephonyManager.CALL_STATE_RINGING) ringingNumber else activeNumber
         val who = shownNumber?.let { n -> lookup(n)?.name ?: n }
         main.post {
-            if (running && isCurrent() && !aap.isClosed) CallScreen.update(state, who)
+            if (ownsBridge()) CallScreen.update(state, who)
         }
         val ch = channel ?: return
         val status = PhoneStatus.newBuilder()
@@ -216,7 +220,7 @@ class PhoneStatusBridge(
         status.setSignalStrength(signal() ?: 0)
         if (state != TelephonyManager.CALL_STATE_IDLE) status.addCalls(call(state, now))
         val built = status.build()
-        if (built == lastSent) return
+        if (built == lastSent || !ownsBridge()) return
         lastSent = built
         ch.status(built)
     }
@@ -248,6 +252,7 @@ class PhoneStatusBridge(
 
     /** Name, number type and photo of [number]'s contact, once per number per connection. */
     private fun lookup(number: String): Contact? {
+        if (!ownsBridge()) return null
         if (contacts.containsKey(number)) return contacts[number]
         val found = if (context.checkSelfPermission(Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) null else runCatching {
             val uri = Uri.withAppendedPath(ContactsContract.PhoneLookup.CONTENT_FILTER_URI, Uri.encode(number))
@@ -274,7 +279,11 @@ class PhoneStatusBridge(
     private fun thumbnail(uri: Uri): ByteArray? = runCatching {
         val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return@runCatching null
         val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return@runCatching null
-        CarImage.toCarPng(bmp, THUMB_SIZE)
+        try {
+            CarImage.toCarPng(bmp, THUMB_SIZE)
+        } finally {
+            bmp.recycle()
+        }
     }.getOrNull()
 
     companion object {
