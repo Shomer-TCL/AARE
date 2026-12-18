@@ -483,11 +483,13 @@ class CarSession(
         if (!ownsSharedState() || channel !== guidance || channel.config != cfg) return
         if (audioOut != null && guidanceConfig == cfg) return
         stopGuidance()
+        // The reader can deliver another configuration while the former worker stops.
+        if (channel.config != cfg) return
         val source = AudioPolicySource(context, intArrayOf(USAGE_GUIDANCE), cfg.samplingRate, cfg.numberOfChannels)
         val silence = StartSilence.configured(false, true, aap.headUnitVersion?.first, null, null)
         DiagLog.add("car audio: navigation voice, ${cfg.samplingRate} Hz, ${cfg.numberOfChannels} ch")
         lateinit var worker: CarAudioOut
-        worker = CarAudioOut(source, AudioChannelSink(channel), audioFocus.guidance, silence, onFailed = {
+        worker = CarAudioOut(source, AudioChannelSink(channel, cfg), audioFocus.guidance, silence, onFailed = {
             main.post {
                 if (!ownsSharedState() || audioOut !== worker) return@post
                 audioOut = null

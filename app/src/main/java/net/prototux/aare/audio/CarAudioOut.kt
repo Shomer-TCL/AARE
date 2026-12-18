@@ -131,6 +131,8 @@ class CarAudioOut(
                     if (n == 0) { Thread.sleep(2); continue } // no data yet: yield, don't busy-spin
                     got += n
                 }
+                // A blocked read can complete a whole chunk after stop() has withdrawn capture.
+                if (!running) break
                 if (got < chunk) continue
                 noteAckMode()
                 val now = clock()
