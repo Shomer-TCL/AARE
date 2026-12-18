@@ -38,7 +38,9 @@ class ProjectionService : Service() {
     private lateinit var prefs: Prefs
     private lateinit var certs: CertificateStore
     private var session: CarSession? = null
+    private var sessionAccessory: UsbAccessory? = null
     private var sessionStart = 0L
+    // Latest attach/open target; a different accessory may still own the live session.
     private var accessory: UsbAccessory? = null
     private var usbOpenGeneration = 0L
     private var usbRetries = 0
@@ -77,6 +79,7 @@ class ProjectionService : Service() {
         connected = false
         main.removeCallbacksAndMessages(null)
         session?.stop(); session = null
+        sessionAccessory = null
         clearPermissionRequest()
         permissionReceiver?.let { runCatching { unregisterReceiver(it) } }
         releaseLocks()
@@ -86,7 +89,8 @@ class ProjectionService : Service() {
     // ------------------------------------------------------------------ USB
 
     private fun openUsb(acc: UsbAccessory, retryOpen: Boolean = true) {
-        if (session != null && same(accessory, acc)) { log("USB: already connected to this head unit"); return }
+        if (session != null && same(sessionAccessory, acc)) { log("USB: already connected to this head unit"); return }
+        if (!same(accessory, acc)) usbRetries = 0
         accessory = acc
         val generation = ++usbOpenGeneration
         val usb = getSystemService(UsbManager::class.java)
@@ -98,19 +102,23 @@ class ProjectionService : Service() {
             if (retryOpen) {
                 log("USB: ${e.message}; trying again in 500 ms")
                 main.postDelayed({
-                    if (!destroyed && usbOpenGeneration == generation && session == null &&
+                    if (!destroyed && usbOpenGeneration == generation &&
                         permissionPending == null && same(accessory, acc)
                     ) openUsb(acc, retryOpen = false)
                 }, 500)
             } else {
                 log("USB: ${e.message}")
-                // With no session, a failed open must not keep the idle service alive.
-                if (session == null && same(accessory, acc)) accessory = null
+                // A failed replacement leaves the old session, if any, as the current target.
+                if (same(accessory, acc)) accessory = sessionAccessory
                 scheduleIdleStop()
             }
             return
         }
-        session?.let { old -> session = null; old.stop() }
+        session?.let { old ->
+            session = null
+            sessionAccessory = null
+            old.stop()
+        }
         val cert = certs.pick(prefs.certificateIndex)
         log("connecting ${transport.name} with certificate \"${cert.name}\"")
         acquireLocks()
@@ -118,6 +126,7 @@ class ProjectionService : Service() {
         connected = true
         val s = CarSession(this, transport, cert.identity, peerKey(acc), sessionListener)
         session = s
+        sessionAccessory = acc
         s.start()
     }
 
@@ -146,10 +155,10 @@ class ProjectionService : Service() {
                     clearPermissionRequest()
                     if (intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false) || usb.hasPermission(a)) {
                         log("USB: permission granted")
-                        if (session == null) openUsb(a)
+                        openUsb(a)
                     } else {
                         log("USB: permission denied")
-                        accessory = null
+                        if (same(accessory, pending)) accessory = sessionAccessory
                         scheduleIdleStop()
                     }
                 }
@@ -165,7 +174,7 @@ class ProjectionService : Service() {
         fun abandonPending() {
             if (destroyed || permissionGeneration != generation || !same(permissionPending, acc)) return
             clearPermissionRequest()
-            if (session == null && same(accessory, acc)) accessory = null
+            if (same(accessory, acc)) accessory = sessionAccessory
             scheduleIdleStop()
         }
         runCatching { usb.requestPermission(acc, pi) }.onFailure {
@@ -193,6 +202,8 @@ class ProjectionService : Service() {
         override fun onEnded(session: CarSession, reason: String, certificateRefusal: CertificateRefusal?, pinRefusal: PinRefusal?) {
             if (destroyed || this@ProjectionService.session !== session) return
             this@ProjectionService.session = null
+            val endedAccessory = sessionAccessory
+            sessionAccessory = null
             connected = false
             releaseLocks()
             val datesRefused = certificateRefusal?.notYetValid == true || certificateRefusal?.expired == true
@@ -207,9 +218,12 @@ class ProjectionService : Service() {
             updateNotification("Waiting for the car")
             // A new or renewed certificate is fetched between drives, never during one.
             CertificateUpdates.refresh(this@ProjectionService)
+            // A new attach already has its own permission/open path. Do not retry it as if it
+            // had owned the session that just ended.
+            if (accessory != null && !same(accessory, endedAccessory)) return
             // A USB link that dropped while still plugged in usually comes back: a few tries.
             if (SystemClock.elapsedRealtime() - sessionStart > USB_RETRY_RESET_MS) usbRetries = 0
-            val acc = accessory
+            val acc = endedAccessory?.takeIf { same(accessory, it) }
             if (acc != null && usbRetries++ < 3) {
                 val generation = usbOpenGeneration
                 main.postDelayed({ retryUsb(acc, generation) }, if (certificateRefusal != null) 1_000L else 2_000L)

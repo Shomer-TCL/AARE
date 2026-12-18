@@ -116,6 +116,7 @@ class CarSession(
             former.uiModeBefore = null
             former.locationFeed.close()
             CallScreen.update(TelephonyManager.CALL_STATE_IDLE, null)
+            CarState.reset()
         }
         current = this
         aap.start()
