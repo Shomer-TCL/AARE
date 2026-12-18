@@ -123,7 +123,8 @@ class CarSession(
     fun stop() = aap.stop()
 
     /** Opens [pkg] on the car screen (from the launcher's grid). */
-    fun open(pkg: String): Boolean = display?.open(pkg) == true
+    fun open(pkg: String, launchDisplayId: Int): Boolean =
+        ownsSharedState() && display?.takeIf { it.id == launchDisplayId }?.open(pkg) == true
 
     // ------------------------------------------------------------------ session
 

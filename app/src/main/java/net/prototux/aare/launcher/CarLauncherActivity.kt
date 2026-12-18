@@ -64,13 +64,13 @@ class CarLauncherActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
-        CarOverlay.current?.setHomeVisible(false)
+        display?.displayId?.let { CarOverlay.onDisplay(it)?.setHomeVisible(false) }
         refresh()
     }
 
     override fun onPause() {
         super.onPause()
-        CarOverlay.current?.setHomeVisible(true)
+        display?.displayId?.let { CarOverlay.onDisplay(it)?.setHomeVisible(true) }
     }
 
     override fun onDestroy() {
@@ -82,7 +82,8 @@ class CarLauncherActivity : Activity() {
     override fun onBackPressed() = Unit // home stays home
 
     private fun open(pkg: String) {
-        net.prototux.aare.car.CarSession.current?.open(pkg)
+        val displayId = display?.displayId ?: return
+        net.prototux.aare.car.CarSession.current?.open(pkg, displayId)
     }
 
     fun refresh() {

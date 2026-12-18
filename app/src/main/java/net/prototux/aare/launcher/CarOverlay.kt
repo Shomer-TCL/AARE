@@ -127,7 +127,9 @@ class CarOverlay(context: Context, private val car: CarDisplay) {
     }
 
     companion object {
-        @Volatile var current: CarOverlay? = null
+        @Volatile private var current: CarOverlay? = null
+
+        fun onDisplay(displayId: Int): CarOverlay? = current?.takeIf { it.car.id == displayId }
             private set
     }
 }
