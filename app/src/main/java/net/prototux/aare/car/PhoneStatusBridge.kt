@@ -61,8 +61,8 @@ class PhoneStatusBridge(
     private var callSinceMs = 0L
     /** The current call already went off-hook (answered or dialled): [callSinceMs] is its start. */
     private var wasOffhook = false
-    /** The number the phone-state broadcast gave for the current call (needs READ_CALL_LOG). */
-    private var heardNumber: String? = null
+    /** Keep a waiting call's broadcast from filling an already-active call's unknown number. */
+    private var canFillOffhookNumber = true
     /** The active call's number: kept across a waiting call's RINGING/OFFHOOK blip so declining it doesn't lose it. */
     private var activeNumber: String? = null
     /** Whoever is ringing in right now: a fresh incoming call, or a second one waiting. */
@@ -77,11 +77,15 @@ class PhoneStatusBridge(
     private val callReceiver = object : BroadcastReceiver() {
         @Suppress("DEPRECATION") // EXTRA_INCOMING_NUMBER: still the only number a non-dialer app gets
         override fun onReceive(c: Context, i: Intent) {
-            // Sent twice with READ_CALL_LOG, once with the number and once without; an idle one
-            // must not leave a number behind for the next call.
-            val number = i.getStringExtra(TelephonyManager.EXTRA_INCOMING_NUMBER)
-            if (i.getStringExtra(TelephonyManager.EXTRA_STATE) != TelephonyManager.EXTRA_STATE_IDLE && !number.isNullOrBlank()) heardNumber = number
-            refresh()
+            // Sent twice with READ_CALL_LOG, once with the number and once without. Only
+            // associate the number with a matching live state in refresh().
+            val observedState = when (i.getStringExtra(TelephonyManager.EXTRA_STATE)) {
+                TelephonyManager.EXTRA_STATE_RINGING -> TelephonyManager.CALL_STATE_RINGING
+                TelephonyManager.EXTRA_STATE_OFFHOOK -> TelephonyManager.CALL_STATE_OFFHOOK
+                else -> null
+            }
+            val number = if (observedState != null) i.getStringExtra(TelephonyManager.EXTRA_INCOMING_NUMBER) else null
+            refresh(observedState, number)
         }
     }
     private val tick = object : Runnable {
@@ -164,30 +168,42 @@ class PhoneStatusBridge(
 
     // ------------------------------------------------------------------ calls and signal
 
-    private fun refresh() {
+    private fun refresh(observedState: Int? = null, observedNumber: String? = null) {
         if (!running || aap.isClosed) return
         val state = Calls.state(context)
+        val liveNumber = observedNumber?.takeIf { observedState == state && it.isNotBlank() }
         val now = SystemClock.elapsedRealtime()
         if (state != callState) {
-            // The duration counts from the answer (or the dial), not from the first ring. Call
-            // waiting goes OFFHOOK -> RINGING -> OFFHOOK: only the call's first off-hook starts
-            // it, not the waiting call's blip on an already-active one.
-            if (state == TelephonyManager.CALL_STATE_OFFHOOK && !wasOffhook) { callSinceMs = now; wasOffhook = true }
-            if (state == TelephonyManager.CALL_STATE_IDLE) { heardNumber = null; activeNumber = null; ringingNumber = null; wasOffhook = false }
-            // Straight to off-hook is an outgoing call, which may not say its number: if it was
-            // just dialled from the car, use that.
-            if (callState == TelephonyManager.CALL_STATE_IDLE && state == TelephonyManager.CALL_STATE_OFFHOOK) {
-                activeNumber = Calls.lastPlaced?.takeIf { now - it.second < 30_000 }?.first
-            }
-            // A ringing call just got answered: it becomes the active one. If there was already
-            // an active number, this OFFHOOK is a waiting call being declined, not an answer.
-            if (callState == TelephonyManager.CALL_STATE_RINGING && state == TelephonyManager.CALL_STATE_OFFHOOK && activeNumber == null) {
-                activeNumber = ringingNumber
+            when (state) {
+                TelephonyManager.CALL_STATE_IDLE -> {
+                    activeNumber = null
+                    ringingNumber = null
+                    wasOffhook = false
+                    canFillOffhookNumber = true
+                }
+                TelephonyManager.CALL_STATE_RINGING -> {
+                    // A fresh or waiting call must not borrow a previous caller's number.
+                    ringingNumber = null
+                    if (wasOffhook) canFillOffhookNumber = false
+                }
+                TelephonyManager.CALL_STATE_OFFHOOK -> {
+                    // The first answer/dial starts the timer. After call waiting, the phone
+                    // cannot identify which call remained active, so preserve its existing state.
+                    if (!wasOffhook) {
+                        callSinceMs = now
+                        activeNumber = if (callState == TelephonyManager.CALL_STATE_RINGING) ringingNumber
+                            else Calls.lastPlaced?.takeIf { now - it.second < 30_000 }?.first
+                        wasOffhook = true
+                    }
+                    ringingNumber = null
+                }
             }
             callState = state
         }
-        if (state == TelephonyManager.CALL_STATE_RINGING) heardNumber?.let { ringingNumber = it }
-        else if (state == TelephonyManager.CALL_STATE_OFFHOOK && activeNumber == null) heardNumber?.let { activeNumber = it }
+        if (liveNumber != null) {
+            if (state == TelephonyManager.CALL_STATE_RINGING) ringingNumber = liveNumber
+            else if (state == TelephonyManager.CALL_STATE_OFFHOOK && activeNumber == null && canFillOffhookNumber) activeNumber = liveNumber
+        }
         // The launcher's call screen on the car display.
         val shownNumber = if (state == TelephonyManager.CALL_STATE_RINGING) ringingNumber else activeNumber
         val who = shownNumber?.let { n -> lookup(n)?.name ?: n }
