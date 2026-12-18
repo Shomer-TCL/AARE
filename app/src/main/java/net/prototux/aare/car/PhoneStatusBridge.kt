@@ -33,7 +33,8 @@ import net.prototux.aare.aap.channels.sendBatteryStatus
  * level and whether calls are possible on the control channel.
  *
  * Android only tells a non-dialer app about one call (idle, ringing or off-hook), so at most one
- * call is reported. Everything runs on its own thread: contact lookups read the disk.
+ * call is reported. Contact lookups run on the bridge thread. Call buttons and launcher state
+ * are dispatched on the main thread, where the session owner can be checked.
  */
 @SuppressLint("MissingPermission") // every permission is checked, or the call is wrapped
 class PhoneStatusBridge(
@@ -41,6 +42,8 @@ class PhoneStatusBridge(
     private val aap: AapSession,
     /** Null when the head unit has no phone status service: battery and call availability still go out. */
     private val channel: PhoneStatusChannel?,
+    private val main: Handler,
+    private val isCurrent: () -> Boolean,
 ) {
     private val thread = HandlerThread("aare-phonestatus").apply { start() }
     private val handler = Handler(thread.looper)
@@ -102,7 +105,6 @@ class PhoneStatusBridge(
 
     fun stop() {
         running = false
-        CallScreen.update(TelephonyManager.CALL_STATE_IDLE, null)
         runCatching { context.unregisterReceiver(batteryReceiver) }
         runCatching { context.unregisterReceiver(callReceiver) }
         handler.removeCallbacksAndMessages(null)
@@ -111,7 +113,8 @@ class PhoneStatusBridge(
 
     /** The car's own call buttons. Called on the session's reader thread. */
     fun onInput(input: PhoneStatusInput) {
-        handler.post {
+        main.post {
+            if (!running || !isCurrent() || aap.isClosed) return@post
             val state = Calls.state(context)
             Log.i(TAG, "car phone input ${input.input.action} (call state $state)")
             when (input.input.action) {
@@ -122,7 +125,7 @@ class PhoneStatusBridge(
                 // Placing a call from the car's input is left out: a stray press must never dial.
                 else -> Unit
             }
-            refresh()
+            handler.post { refresh() }
         }
     }
 
@@ -187,7 +190,10 @@ class PhoneStatusBridge(
         else if (state == TelephonyManager.CALL_STATE_OFFHOOK && activeNumber == null) heardNumber?.let { activeNumber = it }
         // The launcher's call screen on the car display.
         val shownNumber = if (state == TelephonyManager.CALL_STATE_RINGING) ringingNumber else activeNumber
-        CallScreen.update(state, shownNumber?.let { n -> lookup(n)?.name ?: n })
+        val who = shownNumber?.let { n -> lookup(n)?.name ?: n }
+        main.post {
+            if (running && isCurrent() && !aap.isClosed) CallScreen.update(state, who)
+        }
         val ch = channel ?: return
         val status = PhoneStatus.newBuilder()
         // A signal strength is always sent: no SIM (or no reading) is 0 bars.

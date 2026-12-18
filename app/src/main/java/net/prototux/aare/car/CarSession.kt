@@ -114,6 +114,8 @@ class CarSession(
         current?.takeUnless { it === this }?.let { former ->
             uiModeBefore = former.uiModeBefore
             former.uiModeBefore = null
+            former.locationFeed.close()
+            CallScreen.update(TelephonyManager.CALL_STATE_IDLE, null)
         }
         current = this
         aap.start()
@@ -186,7 +188,7 @@ class CarSession(
             listener.onStatus(this, "Projecting to $headUnitName")
             // The phone's navigation apps guide: the car's own navigation stops.
             aap.requestNavFocus(NavFocusType.NAV_FOCUS_PROJECTED)
-            phoneBridge = PhoneStatusBridge(context, aap, phoneStatus).also { it.start() }
+            phoneBridge = PhoneStatusBridge(context, aap, phoneStatus, main, ::ownsSharedState).also { it.start() }
         }
     }
 
@@ -349,6 +351,7 @@ class CarSession(
 
     private val inputListener = object : InputChannel.Listener {
         override fun onInput(report: InputReport) {
+            if (!ownsSharedState()) return
             if (report.hasTouchEvent()) {
                 val ev = touch?.map(report.touchEvent)
                 val d = display
@@ -388,7 +391,7 @@ class CarSession(
     private val sensorListener = object : SensorChannel.Listener {
         override fun onSensors(batch: SensorBatch) {
             batch.locationDataList.lastOrNull()?.let { l ->
-                locationFeed.push(Location("car").apply {
+                val fix = Location("car").apply {
                     latitude = l.latitudeE7 / 1e7
                     longitude = l.longitudeE7 / 1e7
                     if (l.hasAccuracyE3()) accuracy = l.accuracyE3 / 1e3f
@@ -397,7 +400,8 @@ class CarSession(
                     if (l.hasBearingE6()) bearing = l.bearingE6 / 1e6f
                     time = System.currentTimeMillis()
                     elapsedRealtimeNanos = SystemClock.elapsedRealtimeNanos()
-                })
+                }
+                main.post { if (ownsSharedState()) locationFeed.push(fix) }
             }
             batch.nightModeDataList.lastOrNull()?.let { n -> main.post { if (ownsSharedState()) setNight(n.nightMode) } }
             batch.drivingStatusDataList.lastOrNull()?.let { d ->
@@ -428,7 +432,7 @@ class CarSession(
 
     /** Navigation voice (USAGE_ASSISTANCE_NAVIGATION_GUIDANCE) to the car's speakers. */
     private fun startGuidance(channel: AudioChannel) {
-        if (closed) return
+        if (!ownsSharedState() || channel !== guidance) return
         val cfg = channel.config ?: return
         audioOut?.stop()
         val source = AudioPolicySource(context, intArrayOf(USAGE_GUIDANCE), cfg.samplingRate, cfg.numberOfChannels)
@@ -455,6 +459,7 @@ class CarSession(
         locationFeed.close()
         uiModeBefore?.let { m -> runCatching { context.getSystemService(UiModeManager::class.java)?.nightMode = m } }
         if (current === this) {
+            CallScreen.update(TelephonyManager.CALL_STATE_IDLE, null)
             CarState.reset()
             current = null
         }

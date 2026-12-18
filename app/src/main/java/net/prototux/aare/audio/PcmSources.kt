@@ -41,7 +41,7 @@ internal object AudioPolicyCapture {
     class Handle(private val audioManager: AudioManager, private val policy: Any, val record: AudioRecord) {
         fun close() {
             runCatching { record.stop() }
-            record.release()
+            runCatching { record.release() }.onFailure { Log.w(TAG, "release audio record", it) }
             runCatching {
                 AudioManager::class.java.getMethod("unregisterAudioPolicy", policy.javaClass).invoke(audioManager, policy)
             }.onFailure { Log.w(TAG, "unregisterAudioPolicy", it) }
@@ -68,10 +68,15 @@ internal object AudioPolicyCapture {
 
         val status = AudioManager::class.java.getMethod("registerAudioPolicy", p.javaClass).invoke(audioManager, p) as Int
         if (status != 0) throw IllegalStateException("registerAudioPolicy: $status")
+        var pendingRecord: AudioRecord? = null
         val record = try {
             val sink = p.javaClass.getMethod("createAudioRecordSink", mixClass).invoke(p, mix) as AudioRecord?
-            (sink ?: throw IllegalStateException("createAudioRecordSink refused")).also { it.startRecording() }
+            (sink ?: throw IllegalStateException("createAudioRecordSink refused")).also {
+                pendingRecord = it
+                it.startRecording()
+            }
         } catch (e: Throwable) {
+            runCatching { pendingRecord?.release() }
             runCatching { AudioManager::class.java.getMethod("unregisterAudioPolicy", p.javaClass).invoke(audioManager, p) }
             throw e
         }
@@ -103,8 +108,9 @@ class AudioPolicySource(
     override fun read(buf: ByteArray, offset: Int, length: Int): Int = handle?.record?.read(buf, offset, length) ?: -1
 
     override fun release() {
-        handle?.close()
+        val former = handle
         handle = null
+        former?.close()
     }
 }
 

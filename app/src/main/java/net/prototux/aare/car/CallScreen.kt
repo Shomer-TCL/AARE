@@ -4,7 +4,7 @@ import android.telephony.TelephonyManager
 
 /**
  * The current call for the launcher's call screen: [PhoneStatusBridge] updates it, the launcher
- * on the car display listens. Listeners are called on the bridge's thread.
+ * on the car display listens. Session updates and listeners run on the main thread.
  */
 object CallScreen {
     fun interface Listener {

@@ -76,20 +76,32 @@ class CarAudioOut(
     fun start() {
         val cfg = channel.config ?: return
         running = true
-        thread = Thread({ loop(cfg.samplingRate, cfg.numberOfChannels) }, "aare-audio-${channel.streamType.name.lowercase()}").apply { start() }
+        thread = Thread({ capture(cfg.samplingRate, cfg.numberOfChannels) }, "aare-audio-${channel.streamType.name.lowercase()}").apply { start() }
     }
 
-    private fun loop(rate: Int, channels: Int) {
-        Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
-        if (!source.start()) {
-            // Not a failure to act on if stop() came meanwhile (a slow start outlasts its join).
-            val wanted = running
+    private fun capture(rate: Int, channels: Int) {
+        var failed = false
+        try {
+            Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
+            if (!running) return
+            if (!source.start()) {
+                failed = running
+                return
+            }
+            if (!running) return
+            onStarted()
+            failed = loop(rate, channels)
+        } catch (e: Exception) {
+            failed = running
+            Log.w(TAG, "audio capture stopped", e)
+        } finally {
             running = false
-            source.release()
-            if (wanted) onFailed()
-            return
+            runCatching { source.release() }.onFailure { Log.w(TAG, "audio source release failed", it) }
+            if (failed) onFailed()
         }
-        onStarted()
+    }
+
+    private fun loop(rate: Int, channels: Int): Boolean {
         // Android Auto's chunk size (see [chunkBytes]): head units may be tuned to exactly that.
         val chunk = chunkBytes(rate, channels)
         val buf = ByteArray(10 + chunk)
@@ -126,8 +138,8 @@ class CarAudioOut(
                 val ts = clockStartUs + frames * 1_000_000L / rate
                 frames += chunk / (2 * channels)
                 if (!playing && lastSound == now) {
-                    focus.request(true)
                     playing = true
+                    focus.request(true)
                 } else if (playing && now - lastSound > SILENCE_MS) {
                     noteDropped()
                     noteStream(now)
@@ -191,15 +203,16 @@ class CarAudioOut(
                 // through sendPcm so dropped chunks still count towards ack-less detection.
                 while (queued.size > maxBacklog) queued.removeFirst().let { (b, t) -> channel.sendPcm(b, 10, chunk, t) }
             }
-        } catch (e: Exception) {
-            Log.w(TAG, "audio capture stopped", e)
         } finally {
-            if (playing) { runCatching { noteStream(clock()); channel.stopPlayback() }; focus.request(false); stoppedAtMs = clock() }
-            playing = false
-            queued.clear()
-            source.release()
-            if (died) onFailed()
+            if (playing) {
+                runCatching { noteStream(clock()) }
+                runCatching { channel.stopPlayback() }.onFailure { Log.w(TAG, "audio stream stop failed", it) }
+                runCatching { focus.request(false) }.onFailure { Log.w(TAG, "audio focus release failed", it) }
+                playing = false
+                stoppedAtMs = clock()
+            }
         }
+        return died
     }
 
     @Volatile private var startedAtMs = 0L
