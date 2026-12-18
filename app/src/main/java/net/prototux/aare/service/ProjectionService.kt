@@ -48,6 +48,7 @@ class ProjectionService : Service() {
     private var permissionGeneration = SystemClock.elapsedRealtimeNanos()
     private var permissionReceiver: BroadcastReceiver? = null
     private var permissionCallback: PendingIntent? = null
+    private var permissionTimeout: Runnable? = null
     private var wakeLock: PowerManager.WakeLock? = null
     @Suppress("DEPRECATION")
     private var keyguardLock: KeyguardManager.KeyguardLock? = null
@@ -78,8 +79,9 @@ class ProjectionService : Service() {
         destroyed = true
         connected = false
         main.removeCallbacksAndMessages(null)
-        session?.stop(); session = null
+        val former = session.also { session = null }
         sessionAccessory = null
+        stopSession(former)
         clearPermissionRequest()
         permissionReceiver?.let { runCatching { unregisterReceiver(it) } }
         releaseLocks()
@@ -152,8 +154,11 @@ class ProjectionService : Service() {
 
     private fun clearPermissionRequest() {
         permissionPending = null
-        permissionCallback?.cancel()
-        permissionCallback = null
+        permissionTimeout?.let { main.removeCallbacks(it) }
+        permissionTimeout = null
+        val callback = permissionCallback.also { permissionCallback = null }
+        runCatching { callback?.cancel() }
+            .onFailure { Log.w(TAG, "USB permission callback couldn't cancel (${it.javaClass.simpleName})") }
     }
 
     /** The system's USB permission dialog; [openUsb] runs again once granted. */
@@ -162,47 +167,51 @@ class ProjectionService : Service() {
         clearPermissionRequest()
         permissionPending = acc
         val generation = ++permissionGeneration
-        if (permissionReceiver == null) {
-            val r = object : BroadcastReceiver() {
-                override fun onReceive(context: Context, intent: Intent) {
-                    if (intent.action != ACTION_USB_PERMISSION || destroyed ||
-                        intent.getLongExtra(EXTRA_PERMISSION_GENERATION, Long.MIN_VALUE) != permissionGeneration
-                    ) return
-                    val pending = permissionPending ?: return
-                    @Suppress("DEPRECATION")
-                    val a = intent.getParcelableExtra<UsbAccessory>(UsbManager.EXTRA_ACCESSORY) ?: pending
-                    if (!same(pending, a)) return
-                    clearPermissionRequest()
-                    if (intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false) || usb.hasPermission(a)) {
-                        log("USB: permission granted")
-                        openUsb(a)
-                    } else {
-                        log("USB: permission denied")
-                        if (same(accessory, pending)) accessory = sessionAccessory
-                        scheduleIdleStop()
-                    }
-                }
-            }
-            registerReceiver(r, IntentFilter(ACTION_USB_PERMISSION))
-            permissionReceiver = r
-        }
-        val callback = Intent(ACTION_USB_PERMISSION).setPackage(packageName)
-            .putExtra(EXTRA_PERMISSION_GENERATION, generation)
-        val pi = PendingIntent.getBroadcast(this, generation.toInt(), callback, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_ONE_SHOT)
-        permissionCallback = pi
-        log("USB: asking for permission to use the accessory")
         fun abandonPending() {
             if (destroyed || permissionGeneration != generation || !same(permissionPending, acc)) return
             clearPermissionRequest()
             if (same(accessory, acc)) accessory = sessionAccessory
             scheduleIdleStop()
         }
-        runCatching { usb.requestPermission(acc, pi) }.onFailure {
-            log("USB: permission request failed: ${it.message}")
+        try {
+            if (permissionReceiver == null) {
+                val r = object : BroadcastReceiver() {
+                    override fun onReceive(context: Context, intent: Intent) {
+                        if (intent.action != ACTION_USB_PERMISSION || destroyed ||
+                            intent.getLongExtra(EXTRA_PERMISSION_GENERATION, Long.MIN_VALUE) != permissionGeneration
+                        ) return
+                        val pending = permissionPending ?: return
+                        @Suppress("DEPRECATION")
+                        val a = intent.getParcelableExtra<UsbAccessory>(UsbManager.EXTRA_ACCESSORY) ?: pending
+                        if (!same(pending, a)) return
+                        clearPermissionRequest()
+                        if (intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false) || usb.hasPermission(a)) {
+                            log("USB: permission granted")
+                            openUsb(a)
+                        } else {
+                            log("USB: permission denied")
+                            if (same(accessory, pending)) accessory = sessionAccessory
+                            scheduleIdleStop()
+                        }
+                    }
+                }
+                registerReceiver(r, IntentFilter(ACTION_USB_PERMISSION))
+                permissionReceiver = r
+            }
+            val callback = Intent(ACTION_USB_PERMISSION).setPackage(packageName)
+                .putExtra(EXTRA_PERMISSION_GENERATION, generation)
+            val pi = PendingIntent.getBroadcast(this, generation.toInt(), callback, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_ONE_SHOT)
+            permissionCallback = pi
+            log("USB: asking for permission to use the accessory")
+            usb.requestPermission(acc, pi)
+        } catch (failure: Exception) {
+            log("USB: permission request failed (${failure.javaClass.simpleName})")
             abandonPending()
             return
         }
-        main.postDelayed({ abandonPending() }, 120_000)
+        val timeout = Runnable { abandonPending() }
+        permissionTimeout = timeout
+        if (!main.postDelayed(timeout, 120_000)) abandonPending()
     }
 
     private fun peerKey(a: UsbAccessory) = "usb:${a.manufacturer}|${a.model}|${runCatching { a.serial }.getOrNull().orEmpty()}"
@@ -297,9 +306,20 @@ class ProjectionService : Service() {
 
     private val idleStop = Runnable { if (session == null && permissionPending == null && accessory == null) stopEverything() }
 
+    private fun stopSession(former: CarSession?) {
+        runCatching { former?.stop() }
+            .onFailure { Log.w(TAG, "projection couldn't stop (${it.javaClass.simpleName})") }
+    }
+
     private fun stopEverything() {
-        session?.stop()
-        stopForeground(true)
+        ++usbOpenGeneration
+        clearPermissionRequest()
+        accessory = null
+        val former = session.also { session = null }
+        sessionAccessory = null
+        stopSession(former)
+        runCatching { stopForeground(true) }
+            .onFailure { Log.w(TAG, "foreground notification couldn't stop (${it.javaClass.simpleName})") }
         stopSelf()
     }
 
