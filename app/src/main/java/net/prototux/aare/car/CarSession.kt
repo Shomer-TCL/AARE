@@ -133,7 +133,16 @@ class CarSession(
             CarState.reset()
         }
         current = this
-        aap.start()
+        try {
+            aap.start()
+        } catch (failure: Exception) {
+            // Startup may already have created the reader. Close its transport to unblock it
+            // even when the normal stop would wait for the head unit.
+            runCatching { aap.stop() }
+            runCatching { transport.close() }
+            teardown()
+            throw failure
+        }
         listener.onStatus(this, "Connecting to the car")
     }
 

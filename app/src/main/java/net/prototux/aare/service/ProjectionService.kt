@@ -136,7 +136,18 @@ class ProjectionService : Service() {
         connected = true
         session = s
         sessionAccessory = acc
-        s.start()
+        try {
+            s.start()
+        } catch (failure: Exception) {
+            session = null
+            sessionAccessory = null
+            connected = false
+            if (same(accessory, acc)) accessory = null
+            releaseLocks()
+            log("USB: couldn't start projection (${failure.javaClass.simpleName})")
+            updateNotification("Waiting for the car")
+            scheduleIdleStop()
+        }
     }
 
     private fun clearPermissionRequest() {
@@ -305,7 +316,9 @@ class ProjectionService : Service() {
         .build()
 
     private fun updateNotification(text: String) {
-        if (!destroyed) getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification(text))
+        if (destroyed) return
+        runCatching { getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification(text)) }
+            .onFailure { Log.w(TAG, "connection notification couldn't update (${it.javaClass.simpleName})") }
     }
 
     private fun log(line: String) = DiagLog.add(line)
