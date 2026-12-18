@@ -239,6 +239,7 @@ class CarSession(
         override fun onVideoFocus(projected: Boolean) {
             DiagLog.add("video focus: ${if (projected) "projected" else "native"}")
             main.post {
+                if (!ownsSharedState()) return@post
                 // The car shows its own screen (or a video of its own): the encoder rests.
                 encoder?.setSuspended(!projected)
                 lastFrameMs = SystemClock.elapsedRealtime()
@@ -246,7 +247,7 @@ class CarSession(
             }
         }
 
-        override fun onKeyFrameNeeded() { encoder?.requestKeyFrame() }
+        override fun onKeyFrameNeeded() { if (ownsSharedState()) encoder?.requestKeyFrame() }
 
         override fun onUiConfig(config: UiConfig, applied: () -> Unit) {
             main.post {
@@ -270,11 +271,23 @@ class CarSession(
         val ch = video ?: return
         lateinit var enc: VideoEncoder
         enc = VideoEncoder(w, h, fps, kind = videoCodec, sink = object : VideoEncoder.Sink {
-            private val abr = BitrateController(VideoEncoder.defaultBitrate(w, h, fps)) { encoder?.setBitrate(it) }
-            override fun onCodecConfig(data: ByteArray, offset: Int, length: Int) = ch.sendCodecConfig(data, offset, length)
+            private fun ownsOutput() = ownsSharedState() && encoder === enc
+
+            private val abr = BitrateController(VideoEncoder.defaultBitrate(w, h, fps)) {
+                if (ownsOutput()) enc.setBitrate(it)
+            }
+
+            override fun onCodecConfig(data: ByteArray, offset: Int, length: Int) {
+                if (ownsOutput()) ch.sendCodecConfig(data, offset, length)
+            }
+
             override fun onFrame(data: ByteArray, offset: Int, length: Int, ptsUs: Long, keyFrame: Boolean) {
+                if (!ownsOutput()) {
+                    enc.recycle(data)
+                    return
+                }
                 lastFrameMs = SystemClock.elapsedRealtime()
-                ch.sendFrame(data, offset, length, ptsUs, keyFrame) { encoder?.recycle(it) }
+                ch.sendFrame(data, offset, length, ptsUs, keyFrame, enc::recycle)
                 abr.onFrame(ch)
             }
             override fun onError(e: Exception) {
@@ -291,8 +304,14 @@ class CarSession(
                 }
             }
         })
-        enc.start()
+        // Codec callbacks can begin before start() returns, including the first codec config.
         encoder = enc
+        try {
+            enc.start()
+        } catch (failure: Throwable) {
+            encoder = null
+            throw failure
+        }
         setTouch(ProjectionLayout.of(config, w, h))
         // A restart keeps the display (and the apps on it): only its surface is new. A new size needs a new one.
         val d = display
@@ -324,7 +343,7 @@ class CarSession(
     /** A still car screen can starve some encoders: a key frame asks for a fresh picture. */
     private val stallCheck = object : Runnable {
         override fun run() {
-            if (closed || display == null) return
+            if (!ownsSharedState() || display == null) return
             if (video?.focused == true && SystemClock.elapsedRealtime() - lastFrameMs > STALL_MS) encoder?.requestKeyFrame()
             main.postDelayed(this, STALL_CHECK_MS)
         }
@@ -334,7 +353,7 @@ class CarSession(
     private val videoFocusCheck = object : Runnable {
         override fun run() {
             val ch = video ?: return
-            if (closed || ch.focusHeard) return
+            if (!ownsSharedState() || ch.focusHeard) return
             if (videoFocusAsks >= VIDEO_FOCUS_RETRIES) { DiagLog.add("video focus: the car never answered"); return }
             videoFocusAsks++
             ch.requestProjectedFocus()
@@ -344,7 +363,9 @@ class CarSession(
 
     private fun teardownVideo() {
         main.removeCallbacks(stallCheck)
-        encoder?.stop(); encoder = null
+        val former = encoder
+        encoder = null
+        former?.stop()
     }
 
     // ------------------------------------------------------------------ input
