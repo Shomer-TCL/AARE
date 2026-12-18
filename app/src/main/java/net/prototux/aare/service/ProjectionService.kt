@@ -93,6 +93,8 @@ class ProjectionService : Service() {
                 main.postDelayed({ if (session == null && same(accessory, acc)) openUsb(acc, retryOpen = false) }, 500)
             } else {
                 log("USB: ${e.message}")
+                // With no session, a failed open must not keep the idle service alive.
+                if (session == null && same(accessory, acc)) accessory = null
                 scheduleIdleStop()
             }
             return
