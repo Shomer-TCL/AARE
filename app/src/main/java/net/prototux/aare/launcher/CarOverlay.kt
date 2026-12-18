@@ -143,6 +143,5 @@ class CarOverlay(
         @Volatile private var current: CarOverlay? = null
 
         fun onDisplay(displayId: Int): CarOverlay? = current?.takeIf { it.car.id == displayId }
-            private set
     }
 }
