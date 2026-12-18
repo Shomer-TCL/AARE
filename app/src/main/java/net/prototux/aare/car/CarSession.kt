@@ -87,7 +87,8 @@ class CarSession(
     @Volatile private var encoder: VideoEncoder? = null
     @Volatile private var display: CarDisplay? = null
     @Volatile private var overlay: CarOverlay? = null
-    @Volatile private var touch: TouchMapper? = null
+    private data class InputTarget(val display: CarDisplay, val touch: TouchMapper)
+    @Volatile private var inputTarget: InputTarget? = null
     @Volatile private var touchSize: Pair<Int, Int>? = null
     @Volatile private var videoCodec: VideoCodecKind = VideoCodecKind.H264
     @Volatile private var offeredVideo: List<VideoConfiguration> = emptyList()
@@ -256,7 +257,7 @@ class CarSession(
                 val updated = (videoConfig ?: return@post applied()).toBuilder().setUiConfig(config).build()
                 videoConfig = updated
                 val (w, h) = resolution(updated.codecResolution)
-                setTouch(ProjectionLayout.of(updated, w, h))
+                inputTarget = inputTarget?.let { it.copy(touch = touchMapper(ProjectionLayout.of(updated, w, h))) }
                 applied()
             }
         }
@@ -313,29 +314,34 @@ class CarSession(
             encoder = null
             throw failure
         }
-        setTouch(ProjectionLayout.of(config, w, h))
         // A restart keeps the display (and the apps on it): only its surface is new. A new size needs a new one.
         val d = display
-        if (d != null && d.width == w && d.height == h && d.dpi == dpi) {
+        val targetDisplay = if (d != null && d.width == w && d.height == h && d.dpi == dpi) {
             d.setSurface(enc.inputSurface)
+            d
         } else {
+            inputTarget = null
             overlay?.close(); overlay = null
+            display = null
+            CarState.displayId = -1
             d?.release()
             val nd = CarDisplay(context, w, h, dpi, enc.inputSurface)
             display = nd
             CarState.displayId = nd.id
             overlay = CarOverlay(context, nd, ::ownsSharedState)
             nd.home()
+            nd
         }
+        inputTarget = InputTarget(targetDisplay, touchMapper(ProjectionLayout.of(config, w, h)))
         lastFrameMs = SystemClock.elapsedRealtime()
         main.removeCallbacks(stallCheck)
         main.postDelayed(stallCheck, STALL_CHECK_MS)
     }
 
-    private fun setTouch(layout: ProjectionLayout) {
+    private fun touchMapper(layout: ProjectionLayout): TouchMapper {
         val (tw, th) = touchSize ?: (layout.visibleWidth to layout.visibleHeight)
         val native = offeredVideo.map(::visibleSize).maxByOrNull { it.first * it.second } ?: (layout.visibleWidth to layout.visibleHeight)
-        touch = TouchMapper(tw, th, layout, native.first, native.second)
+        return TouchMapper(tw, th, layout, native.first, native.second)
     }
 
     private val encoderRestarts = RestartLimiter(MAX_RESTARTS, RESTART_WINDOW_MS)
@@ -374,17 +380,14 @@ class CarSession(
     private val inputListener = object : InputChannel.Listener {
         override fun onInput(report: InputReport) {
             if (!ownsSharedState()) return
-            if (report.hasTouchEvent()) {
-                val ev = touch?.map(report.touchEvent)
-                val d = display
-                if (ev != null) { if (d != null) d.touch(ev) else ev.recycle() }
-            }
+            val target = inputTarget ?: return
+            val d = target.display
+            if (report.hasTouchEvent()) target.touch.map(report.touchEvent)?.let(d::touch)
             if (report.hasKeyEvent()) for (k in report.keyEvent.keysList) {
-                if (!k.longpress) main.post { if (!closed) onKey(k.keycode, k.down, k.metastate) }
+                if (!k.longpress) main.post { onKey(d, k.keycode, k.down, k.metastate) }
             }
             if (report.hasRelativeEvent()) {
                 // The knob: each detent moves the focus, like Tab and Shift+Tab.
-                val d = display ?: return
                 for (r in report.relativeEvent.dataList) {
                     val meta = if (r.delta < 0) KeyEvent.META_SHIFT_ON else 0
                     repeat(kotlin.math.abs(r.delta)) { d.key(KeyEvent.KEYCODE_TAB, meta) }
@@ -394,14 +397,15 @@ class CarSession(
     }
 
     /** One of the car's keys (main thread). Car-only keys act on key up. */
-    private fun onKey(code: Int, down: Boolean, meta: Int) {
-        if (!ownsSharedState()) return
-        val d = display ?: return
+    private fun onKey(d: CarDisplay, code: Int, down: Boolean, meta: Int) {
+        if (!ownsSharedState() || inputTarget?.display !== d) return
         when (code) {
             KeyEvent.KEYCODE_HOME -> if (!down) d.home()
             KeyEvent.KEYCODE_CALL -> if (!down && CallScreen.state == TelephonyManager.CALL_STATE_RINGING) Calls.answer(context)
             KeyEvent.KEYCODE_ENDCALL -> if (!down) Calls.end(context)
-            KEYCODE_NAVIGATION, KEYCODE_TURN_CARD -> if (!down) CarApps.navApp(context)?.let { d.open(it) } ?: d.home()
+            KEYCODE_NAVIGATION, KEYCODE_TURN_CARD -> if (!down) {
+                if (CarApps.navApp(context)?.let(d::open) != true) d.home()
+            }
             KEYCODE_RADIO -> if (!down) video?.requestNativeFocus()
             KEYCODE_MEDIA, KEYCODE_TEL -> if (!down) d.home()
             else -> d.keyEvent(code, down, meta)
@@ -470,6 +474,7 @@ class CarSession(
         if (closed) return
         closed = true
         main.removeCallbacks(videoFocusCheck)
+        inputTarget = null
         overlay?.close(); overlay = null
         // Every app opened on the car is stopped, then the display goes.
         display?.release(); display = null
