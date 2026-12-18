@@ -105,6 +105,9 @@ class CarSession(
     @Volatile var headUnitName: String = ""
         private set
 
+    // Session ownership and shared car-state writes are serialized on Main.
+    private fun ownsSharedState() = !closed && current === this
+
     fun start() {
         current = this
         aap.start()
@@ -120,8 +123,12 @@ class CarSession(
 
     override fun onServiceDiscovery(session: AapSession, response: ServiceDiscoveryResponse): List<ServiceChannel> {
         headUnitName = AapSession.describe(response).substringBefore(" [").ifBlank { response.displayName }
-        CarState.headUnit = response.displayName.ifBlank { headUnitName }
-        main.post { if (!closed) listener.onStatus(this, "Connected to $headUnitName") }
+        val reportedName = response.displayName.ifBlank { headUnitName }
+        main.post {
+            if (!ownsSharedState()) return@post
+            CarState.headUnit = reportedName
+            listener.onStatus(this, "Connected to $headUnitName")
+        }
         val channels = ArrayList<ServiceChannel>()
         val inputServices = ArrayList<Service>()
         var mainDisplayId = 0
@@ -167,7 +174,7 @@ class CarSession(
 
     override fun onRunning(session: AapSession) {
         main.post {
-            if (closed) return@post
+            if (!ownsSharedState()) return@post
             CarState.connected = true
             listener.onStatus(this, "Projecting to $headUnitName")
             // The phone's navigation apps guide: the car's own navigation stops.
@@ -206,7 +213,7 @@ class CarSession(
 
         override fun onVideoStart(index: Int, config: VideoConfiguration) {
             main.post {
-                if (closed) return@post
+                if (!ownsSharedState()) return@post
                 try {
                     startProjection(config)
                     videoFocusAsks = 0
@@ -264,7 +271,7 @@ class CarSession(
             override fun onError(e: Exception) {
                 SessionAapLog.e("video encoder failed, restarting", e)
                 main.post {
-                    if (closed || encoder !== enc) return@post
+                    if (!ownsSharedState() || encoder !== enc) return@post
                     try {
                         if (!encoderRestarts.allow()) throw IllegalStateException("the encoder keeps failing", e)
                         startProjection(videoConfig ?: config)
@@ -384,8 +391,10 @@ class CarSession(
                     elapsedRealtimeNanos = SystemClock.elapsedRealtimeNanos()
                 })
             }
-            batch.nightModeDataList.lastOrNull()?.let { n -> main.post { if (!closed) setNight(n.nightMode) } }
-            batch.drivingStatusDataList.lastOrNull()?.let { d -> CarState.driving = d.status != 0 }
+            batch.nightModeDataList.lastOrNull()?.let { n -> main.post { if (ownsSharedState()) setNight(n.nightMode) } }
+            batch.drivingStatusDataList.lastOrNull()?.let { d ->
+                main.post { if (ownsSharedState()) CarState.driving = d.status != 0 }
+            }
         }
     }
 
@@ -435,8 +444,10 @@ class CarSession(
         btPairing?.stop(); btPairing = null
         locationFeed.close()
         uiModeBefore?.let { m -> runCatching { context.getSystemService(UiModeManager::class.java)?.nightMode = m } }
-        CarState.reset()
-        if (current === this) current = null
+        if (current === this) {
+            CarState.reset()
+            current = null
+        }
     }
 
     // ------------------------------------------------------------------ phone
