@@ -114,17 +114,26 @@ class ProjectionService : Service() {
             }
             return
         }
+        val s = try {
+            val cert = certs.pick(prefs.certificateIndex)
+            acquireLocks()
+            log("connecting ${transport.name} with certificate \"${cert.name}\"")
+            CarSession(this, transport, cert.identity, peerKey(acc), sessionListener)
+        } catch (failure: Exception) {
+            transport.close()
+            log("USB: couldn't prepare projection: ${failure.message}")
+            if (same(accessory, acc)) accessory = sessionAccessory
+            if (session == null) releaseLocks()
+            scheduleIdleStop()
+            return
+        }
         session?.let { old ->
             session = null
             sessionAccessory = null
             old.stop()
         }
-        val cert = certs.pick(prefs.certificateIndex)
-        log("connecting ${transport.name} with certificate \"${cert.name}\"")
-        acquireLocks()
         sessionStart = SystemClock.elapsedRealtime()
         connected = true
-        val s = CarSession(this, transport, cert.identity, peerKey(acc), sessionListener)
         session = s
         sessionAccessory = acc
         s.start()
@@ -249,9 +258,10 @@ class ProjectionService : Service() {
     /** Keeps the CPU up and the keyguard away while the car is connected (the flip may be shut). */
     private fun acquireLocks() {
         if (wakeLock?.isHeld != true) {
-            wakeLock = getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "aare:projection").apply {
-                setReferenceCounted(false); acquire(12 * 60 * 60 * 1000L)
-            }
+            val lock = getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "aare:projection")
+            wakeLock = lock
+            lock.setReferenceCounted(false)
+            lock.acquire(12 * 60 * 60 * 1000L)
         }
         if (keyguardLock == null) runCatching {
             @Suppress("DEPRECATION")
@@ -260,7 +270,10 @@ class ProjectionService : Service() {
     }
 
     private fun releaseLocks() {
-        wakeLock?.takeIf { it.isHeld }?.release()
+        val lock = wakeLock
+        wakeLock = null
+        runCatching { lock?.takeIf { it.isHeld }?.release() }
+            .onFailure { log("wake lock: couldn't release (${it.message})") }
         @Suppress("DEPRECATION")
         keyguardLock?.let { runCatching { it.reenableKeyguard() } }
         keyguardLock = null

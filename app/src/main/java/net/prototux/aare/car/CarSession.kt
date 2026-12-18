@@ -93,7 +93,8 @@ class CarSession(
     @Volatile private var videoCodec: VideoCodecKind = VideoCodecKind.H264
     @Volatile private var offeredVideo: List<VideoConfiguration> = emptyList()
     private var videoConfig: VideoConfiguration? = null
-    private var audioOut: CarAudioOut? = null
+    @Volatile private var audioOut: CarAudioOut? = null
+    private var guidanceConfig: AudioConfiguration? = null
     private val locationFeed = PhoneLocationFeed(context)
     private val audioFocus = CarAudioFocus({ type, priority -> aap.requestAudioFocus(type, priority) },
         object : CarAudioFocus.Scheduler {
@@ -452,20 +453,41 @@ class CarSession(
     // ------------------------------------------------------------------ audio
 
     private val audioListener = object : AudioChannel.Listener {
-        override fun onAudioReady(channel: AudioChannel, config: AudioConfiguration) { main.post { startGuidance(channel) } }
-        override fun onUnderflow(channel: AudioChannel) { audioOut?.onUnderflow() }
+        override fun onAudioReady(channel: AudioChannel, config: AudioConfiguration) {
+            main.post { startGuidance(channel, config) }
+        }
+        override fun onUnderflow(channel: AudioChannel) {
+            if (ownsSharedState() && channel === guidance) audioOut?.onUnderflow()
+        }
     }
 
     /** Navigation voice (USAGE_ASSISTANCE_NAVIGATION_GUIDANCE) to the car's speakers. */
-    private fun startGuidance(channel: AudioChannel) {
-        if (!ownsSharedState() || channel !== guidance) return
-        val cfg = channel.config ?: return
-        audioOut?.stop()
+    private fun startGuidance(channel: AudioChannel, cfg: AudioConfiguration) {
+        if (!ownsSharedState() || channel !== guidance || channel.config != cfg) return
+        if (audioOut != null && guidanceConfig == cfg) return
+        stopGuidance()
         val source = AudioPolicySource(context, intArrayOf(USAGE_GUIDANCE), cfg.samplingRate, cfg.numberOfChannels)
         val silence = StartSilence.configured(false, true, aap.headUnitVersion?.first, null, null)
         DiagLog.add("car audio: navigation voice, ${cfg.samplingRate} Hz, ${cfg.numberOfChannels} ch")
-        audioOut = CarAudioOut(source, AudioChannelSink(channel), audioFocus.guidance, silence,
-            onFailed = { main.post { DiagLog.add("car audio: navigation voice failed (${source.failure})") } }).also { it.start() }
+        lateinit var worker: CarAudioOut
+        worker = CarAudioOut(source, AudioChannelSink(channel), audioFocus.guidance, silence, onFailed = {
+            main.post {
+                if (!ownsSharedState() || audioOut !== worker) return@post
+                audioOut = null
+                guidanceConfig = null
+                DiagLog.add("car audio: navigation voice failed (${source.failure})")
+            }
+        })
+        guidanceConfig = cfg
+        audioOut = worker
+        worker.start()
+    }
+
+    private fun stopGuidance() {
+        val former = audioOut
+        audioOut = null
+        guidanceConfig = null
+        former?.stop()
     }
 
     // ------------------------------------------------------------------ end
@@ -479,7 +501,7 @@ class CarSession(
         // Every app opened on the car is stopped, then the display goes.
         display?.release(); display = null
         teardownVideo()
-        audioOut?.stop(); audioOut = null
+        stopGuidance()
         audioFocus.close()
         phoneBridge?.stop(); phoneBridge = null
         btPairing?.stop(); btPairing = null
