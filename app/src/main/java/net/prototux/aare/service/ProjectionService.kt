@@ -42,6 +42,7 @@ class ProjectionService : Service() {
     private var accessory: UsbAccessory? = null
     private var usbRetries = 0
     private var permissionPending: UsbAccessory? = null
+    private var permissionGeneration = 0L
     private var permissionReceiver: BroadcastReceiver? = null
     private var wakeLock: PowerManager.WakeLock? = null
     @Suppress("DEPRECATION")
@@ -114,6 +115,7 @@ class ProjectionService : Service() {
     private fun requestPermission(usb: UsbManager, acc: UsbAccessory) {
         if (same(permissionPending, acc)) return
         permissionPending = acc
+        val generation = ++permissionGeneration
         if (permissionReceiver == null) {
             val r = object : BroadcastReceiver() {
                 override fun onReceive(context: Context, intent: Intent) {
@@ -136,8 +138,18 @@ class ProjectionService : Service() {
         }
         val pi = PendingIntent.getBroadcast(this, 0, Intent(ACTION_USB_PERMISSION).setPackage(packageName), PendingIntent.FLAG_UPDATE_CURRENT)
         log("USB: asking for permission to use the accessory")
-        runCatching { usb.requestPermission(acc, pi) }.onFailure { log("USB: permission request failed: ${it.message}"); permissionPending = null; scheduleIdleStop(); return }
-        main.postDelayed({ if (same(permissionPending, acc)) { permissionPending = null; scheduleIdleStop() } }, 120_000)
+        fun abandonPending() {
+            if (destroyed || permissionGeneration != generation || !same(permissionPending, acc)) return
+            permissionPending = null
+            if (session == null && same(accessory, acc)) accessory = null
+            scheduleIdleStop()
+        }
+        runCatching { usb.requestPermission(acc, pi) }.onFailure {
+            log("USB: permission request failed: ${it.message}")
+            abandonPending()
+            return
+        }
+        main.postDelayed({ abandonPending() }, 120_000)
     }
 
     private fun peerKey(a: UsbAccessory) = "usb:${a.manufacturer}|${a.model}|${runCatching { a.serial }.getOrNull().orEmpty()}"
@@ -149,6 +161,7 @@ class ProjectionService : Service() {
 
     private val sessionListener = object : CarSession.Listener {
         override fun onStatus(session: CarSession, status: String) {
+            if (destroyed || this@ProjectionService.session !== session) return
             log(status)
             updateNotification(status)
         }
