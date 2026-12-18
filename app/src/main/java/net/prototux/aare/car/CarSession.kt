@@ -254,9 +254,9 @@ class CarSession(
             main.post {
                 if (!ownsSharedState()) return@post
                 // The car shows its own screen (or a video of its own): the encoder rests.
+                // setSuspended(false) already asks for a fresh key frame.
                 encoder?.setSuspended(!projected)
                 lastFrameMs = SystemClock.elapsedRealtime()
-                if (projected) encoder?.requestKeyFrame()
             }
         }
 
