@@ -87,13 +87,27 @@ class CarSession(
     @Volatile private var encoder: VideoEncoder? = null
     @Volatile private var display: CarDisplay? = null
     @Volatile private var overlay: CarOverlay? = null
-    @Volatile private var touch: TouchMapper? = null
+    private data class InputTarget(val display: CarDisplay, val touch: TouchMapper)
+    @Volatile private var inputTarget: InputTarget? = null
     @Volatile private var touchSize: Pair<Int, Int>? = null
     @Volatile private var videoCodec: VideoCodecKind = VideoCodecKind.H264
     @Volatile private var offeredVideo: List<VideoConfiguration> = emptyList()
     private var videoConfig: VideoConfiguration? = null
-    private var audioOut: CarAudioOut? = null
+    @Volatile private var audioOut: CarAudioOut? = null
+    private var guidanceConfig: AudioConfiguration? = null
+    private var retiringGuidance: CarAudioOut? = null
+    private var pendingGuidance: AudioConfiguration? = null
     private val locationFeed = PhoneLocationFeed(context)
+    private val locationLock = Any()
+    private var pendingLocation: Location? = null
+    private var locationPosted = false
+    private val publishLocation = Runnable {
+        val fix = synchronized(locationLock) {
+            locationPosted = false
+            pendingLocation.also { pendingLocation = null }
+        }
+        if (fix != null && ownsSharedState()) locationFeed.push(fix)
+    }
     private val audioFocus = CarAudioFocus({ type, priority -> aap.requestAudioFocus(type, priority) },
         object : CarAudioFocus.Scheduler {
             override fun at(timeMs: Long, task: Runnable) { main.postAtTime(task, timeMs) }
@@ -101,27 +115,53 @@ class CarSession(
         }, SystemClock::uptimeMillis)
     /** The night mode before the car set it, given back at the end (main thread). */
     private var uiModeBefore: Int? = null
+    private var appliedNightInThisSession = false
     @Volatile private var closed = false
     @Volatile var headUnitName: String = ""
         private set
 
+    // Session ownership and shared car-state writes are serialized on Main.
+    private fun ownsSharedState() = !closed && current === this
+
     fun start() {
+        // Hand off the original phone setting; the old teardown must not restore it mid-drive.
+        current?.takeUnless { it === this }?.let { former ->
+            uiModeBefore = former.uiModeBefore
+            former.uiModeBefore = null
+            former.locationFeed.close()
+            CallScreen.update(TelephonyManager.CALL_STATE_IDLE, null)
+            CarState.reset()
+        }
         current = this
-        aap.start()
+        try {
+            aap.start()
+        } catch (failure: Exception) {
+            // Startup may already have created the reader. Close its transport to unblock it
+            // even when the normal stop would wait for the head unit.
+            runCatching { aap.stop() }
+            runCatching { transport.close() }
+            teardown()
+            throw failure
+        }
         listener.onStatus(this, "Connecting to the car")
     }
 
     fun stop() = aap.stop()
 
     /** Opens [pkg] on the car screen (from the launcher's grid). */
-    fun open(pkg: String): Boolean = display?.open(pkg) == true
+    fun open(pkg: String, launchDisplayId: Int): Boolean =
+        ownsSharedState() && display?.takeIf { it.id == launchDisplayId }?.open(pkg) == true
 
     // ------------------------------------------------------------------ session
 
     override fun onServiceDiscovery(session: AapSession, response: ServiceDiscoveryResponse): List<ServiceChannel> {
         headUnitName = AapSession.describe(response).substringBefore(" [").ifBlank { response.displayName }
-        CarState.headUnit = response.displayName.ifBlank { headUnitName }
-        main.post { if (!closed) listener.onStatus(this, "Connected to $headUnitName") }
+        val reportedName = response.displayName.ifBlank { headUnitName }
+        main.post {
+            if (!ownsSharedState()) return@post
+            CarState.headUnit = reportedName
+            listener.onStatus(this, "Connected to $headUnitName")
+        }
         val channels = ArrayList<ServiceChannel>()
         val inputServices = ArrayList<Service>()
         var mainDisplayId = 0
@@ -167,12 +207,12 @@ class CarSession(
 
     override fun onRunning(session: AapSession) {
         main.post {
-            if (closed) return@post
+            if (!ownsSharedState()) return@post
             CarState.connected = true
             listener.onStatus(this, "Projecting to $headUnitName")
             // The phone's navigation apps guide: the car's own navigation stops.
             aap.requestNavFocus(NavFocusType.NAV_FOCUS_PROJECTED)
-            phoneBridge = PhoneStatusBridge(context, aap, phoneStatus).also { it.start() }
+            phoneBridge = PhoneStatusBridge(context, aap, phoneStatus, main, ::ownsSharedState).also { it.start() }
         }
     }
 
@@ -206,7 +246,7 @@ class CarSession(
 
         override fun onVideoStart(index: Int, config: VideoConfiguration) {
             main.post {
-                if (closed) return@post
+                if (!ownsSharedState()) return@post
                 try {
                     startProjection(config)
                     videoFocusAsks = 0
@@ -223,14 +263,15 @@ class CarSession(
         override fun onVideoFocus(projected: Boolean) {
             DiagLog.add("video focus: ${if (projected) "projected" else "native"}")
             main.post {
+                if (!ownsSharedState()) return@post
                 // The car shows its own screen (or a video of its own): the encoder rests.
+                // setSuspended(false) already asks for a fresh key frame.
                 encoder?.setSuspended(!projected)
                 lastFrameMs = SystemClock.elapsedRealtime()
-                if (projected) encoder?.requestKeyFrame()
             }
         }
 
-        override fun onKeyFrameNeeded() { encoder?.requestKeyFrame() }
+        override fun onKeyFrameNeeded() { if (ownsSharedState()) encoder?.requestKeyFrame() }
 
         override fun onUiConfig(config: UiConfig, applied: () -> Unit) {
             main.post {
@@ -238,7 +279,7 @@ class CarSession(
                 val updated = (videoConfig ?: return@post applied()).toBuilder().setUiConfig(config).build()
                 videoConfig = updated
                 val (w, h) = resolution(updated.codecResolution)
-                setTouch(ProjectionLayout.of(updated, w, h))
+                inputTarget = inputTarget?.let { it.copy(touch = touchMapper(ProjectionLayout.of(updated, w, h))) }
                 applied()
             }
         }
@@ -254,17 +295,29 @@ class CarSession(
         val ch = video ?: return
         lateinit var enc: VideoEncoder
         enc = VideoEncoder(w, h, fps, kind = videoCodec, sink = object : VideoEncoder.Sink {
-            private val abr = BitrateController(VideoEncoder.defaultBitrate(w, h, fps)) { encoder?.setBitrate(it) }
-            override fun onCodecConfig(data: ByteArray, offset: Int, length: Int) = ch.sendCodecConfig(data, offset, length)
+            private fun ownsOutput() = ownsSharedState() && encoder === enc
+
+            private val abr = BitrateController(VideoEncoder.defaultBitrate(w, h, fps)) {
+                if (ownsOutput()) enc.setBitrate(it)
+            }
+
+            override fun onCodecConfig(data: ByteArray, offset: Int, length: Int) {
+                if (ownsOutput()) ch.sendCodecConfig(data, offset, length)
+            }
+
             override fun onFrame(data: ByteArray, offset: Int, length: Int, ptsUs: Long, keyFrame: Boolean) {
+                if (!ownsOutput()) {
+                    enc.recycle(data)
+                    return
+                }
                 lastFrameMs = SystemClock.elapsedRealtime()
-                ch.sendFrame(data, offset, length, ptsUs, keyFrame) { encoder?.recycle(it) }
+                ch.sendFrame(data, offset, length, ptsUs, keyFrame, enc::recycle)
                 abr.onFrame(ch)
             }
             override fun onError(e: Exception) {
                 SessionAapLog.e("video encoder failed, restarting", e)
                 main.post {
-                    if (closed || encoder !== enc) return@post
+                    if (!ownsSharedState() || encoder !== enc) return@post
                     try {
                         if (!encoderRestarts.allow()) throw IllegalStateException("the encoder keeps failing", e)
                         startProjection(videoConfig ?: config)
@@ -275,31 +328,42 @@ class CarSession(
                 }
             }
         })
-        enc.start()
+        // Codec callbacks can begin before start() returns, including the first codec config.
         encoder = enc
-        setTouch(ProjectionLayout.of(config, w, h))
+        try {
+            enc.start()
+        } catch (failure: Throwable) {
+            encoder = null
+            throw failure
+        }
         // A restart keeps the display (and the apps on it): only its surface is new. A new size needs a new one.
         val d = display
-        if (d != null && d.width == w && d.height == h && d.dpi == dpi) {
+        val targetDisplay = if (d != null && d.width == w && d.height == h && d.dpi == dpi) {
             d.setSurface(enc.inputSurface)
+            d
         } else {
+            inputTarget = null
             overlay?.close(); overlay = null
+            display = null
+            CarState.displayId = -1
             d?.release()
             val nd = CarDisplay(context, w, h, dpi, enc.inputSurface)
             display = nd
             CarState.displayId = nd.id
-            overlay = CarOverlay(context, nd)
+            overlay = CarOverlay(context, nd, ::ownsSharedState)
             nd.home()
+            nd
         }
+        inputTarget = InputTarget(targetDisplay, touchMapper(ProjectionLayout.of(config, w, h)))
         lastFrameMs = SystemClock.elapsedRealtime()
         main.removeCallbacks(stallCheck)
         main.postDelayed(stallCheck, STALL_CHECK_MS)
     }
 
-    private fun setTouch(layout: ProjectionLayout) {
+    private fun touchMapper(layout: ProjectionLayout): TouchMapper {
         val (tw, th) = touchSize ?: (layout.visibleWidth to layout.visibleHeight)
         val native = offeredVideo.map(::visibleSize).maxByOrNull { it.first * it.second } ?: (layout.visibleWidth to layout.visibleHeight)
-        touch = TouchMapper(tw, th, layout, native.first, native.second)
+        return TouchMapper(tw, th, layout, native.first, native.second)
     }
 
     private val encoderRestarts = RestartLimiter(MAX_RESTARTS, RESTART_WINDOW_MS)
@@ -308,7 +372,7 @@ class CarSession(
     /** A still car screen can starve some encoders: a key frame asks for a fresh picture. */
     private val stallCheck = object : Runnable {
         override fun run() {
-            if (closed || display == null) return
+            if (!ownsSharedState() || display == null) return
             if (video?.focused == true && SystemClock.elapsedRealtime() - lastFrameMs > STALL_MS) encoder?.requestKeyFrame()
             main.postDelayed(this, STALL_CHECK_MS)
         }
@@ -318,7 +382,7 @@ class CarSession(
     private val videoFocusCheck = object : Runnable {
         override fun run() {
             val ch = video ?: return
-            if (closed || ch.focusHeard) return
+            if (!ownsSharedState() || ch.focusHeard) return
             if (videoFocusAsks >= VIDEO_FOCUS_RETRIES) { DiagLog.add("video focus: the car never answered"); return }
             videoFocusAsks++
             ch.requestProjectedFocus()
@@ -328,24 +392,24 @@ class CarSession(
 
     private fun teardownVideo() {
         main.removeCallbacks(stallCheck)
-        encoder?.stop(); encoder = null
+        val former = encoder
+        encoder = null
+        former?.stop()
     }
 
     // ------------------------------------------------------------------ input
 
     private val inputListener = object : InputChannel.Listener {
         override fun onInput(report: InputReport) {
-            if (report.hasTouchEvent()) {
-                val ev = touch?.map(report.touchEvent)
-                val d = display
-                if (ev != null) { if (d != null) d.touch(ev) else ev.recycle() }
-            }
+            if (!ownsSharedState()) return
+            val target = inputTarget ?: return
+            val d = target.display
+            if (report.hasTouchEvent()) target.touch.map(report.touchEvent)?.let(d::touch)
             if (report.hasKeyEvent()) for (k in report.keyEvent.keysList) {
-                if (!k.longpress) main.post { if (!closed) onKey(k.keycode, k.down, k.metastate) }
+                if (!k.longpress) main.post { onKey(d, k.keycode, k.down, k.metastate) }
             }
             if (report.hasRelativeEvent()) {
                 // The knob: each detent moves the focus, like Tab and Shift+Tab.
-                val d = display ?: return
                 for (r in report.relativeEvent.dataList) {
                     val meta = if (r.delta < 0) KeyEvent.META_SHIFT_ON else 0
                     repeat(kotlin.math.abs(r.delta)) { d.key(KeyEvent.KEYCODE_TAB, meta) }
@@ -355,13 +419,15 @@ class CarSession(
     }
 
     /** One of the car's keys (main thread). Car-only keys act on key up. */
-    private fun onKey(code: Int, down: Boolean, meta: Int) {
-        val d = display ?: return
+    private fun onKey(d: CarDisplay, code: Int, down: Boolean, meta: Int) {
+        if (!ownsSharedState() || inputTarget?.display !== d) return
         when (code) {
             KeyEvent.KEYCODE_HOME -> if (!down) d.home()
             KeyEvent.KEYCODE_CALL -> if (!down && CallScreen.state == TelephonyManager.CALL_STATE_RINGING) Calls.answer(context)
             KeyEvent.KEYCODE_ENDCALL -> if (!down) Calls.end(context)
-            KEYCODE_NAVIGATION, KEYCODE_TURN_CARD -> if (!down) CarApps.navApp(context)?.let { d.open(it) } ?: d.home()
+            KEYCODE_NAVIGATION, KEYCODE_TURN_CARD -> if (!down) {
+                if (CarApps.navApp(context)?.let(d::open) != true) d.home()
+            }
             KEYCODE_RADIO -> if (!down) video?.requestNativeFocus()
             KEYCODE_MEDIA, KEYCODE_TEL -> if (!down) d.home()
             else -> d.keyEvent(code, down, meta)
@@ -373,7 +439,7 @@ class CarSession(
     private val sensorListener = object : SensorChannel.Listener {
         override fun onSensors(batch: SensorBatch) {
             batch.locationDataList.lastOrNull()?.let { l ->
-                locationFeed.push(Location("car").apply {
+                val fix = Location("car").apply {
                     latitude = l.latitudeE7 / 1e7
                     longitude = l.longitudeE7 / 1e7
                     if (l.hasAccuracyE3()) accuracy = l.accuracyE3 / 1e3f
@@ -382,41 +448,98 @@ class CarSession(
                     if (l.hasBearingE6()) bearing = l.bearingE6 / 1e6f
                     time = System.currentTimeMillis()
                     elapsedRealtimeNanos = SystemClock.elapsedRealtimeNanos()
-                })
+                }
+                enqueueLocation(fix)
             }
-            batch.nightModeDataList.lastOrNull()?.let { n -> main.post { if (!closed) setNight(n.nightMode) } }
-            batch.drivingStatusDataList.lastOrNull()?.let { d -> CarState.driving = d.status != 0 }
+            batch.nightModeDataList.lastOrNull()?.let { n -> main.post { if (ownsSharedState()) setNight(n.nightMode) } }
+            batch.drivingStatusDataList.lastOrNull()?.let { d ->
+                main.post { if (ownsSharedState()) CarState.driving = d.status != 0 }
+            }
         }
+    }
+
+    // A busy main thread only needs the latest unsent fix, not a queue of old positions.
+    private fun enqueueLocation(fix: Location) = synchronized<Unit>(locationLock) {
+        if (!ownsSharedState()) return@synchronized
+        pendingLocation = fix
+        if (!locationPosted) locationPosted = main.post(publishLocation)
     }
 
     /** The car's lights: apps on its screen (and the phone) follow its day and night. */
     private fun setNight(night: Boolean) {
-        if (CarState.night == night && uiModeBefore != null) return
+        if (CarState.night == night && appliedNightInThisSession) return
         CarState.night = night
+        appliedNightInThisSession = false
         val ui = context.getSystemService(UiModeManager::class.java) ?: return
         runCatching {
             if (uiModeBefore == null) uiModeBefore = ui.nightMode
             ui.nightMode = if (night) UiModeManager.MODE_NIGHT_YES else UiModeManager.MODE_NIGHT_NO
+            appliedNightInThisSession = true
         }.onFailure { DiagLog.add("night mode: can't set it (${it.message})") }
     }
 
     // ------------------------------------------------------------------ audio
 
     private val audioListener = object : AudioChannel.Listener {
-        override fun onAudioReady(channel: AudioChannel, config: AudioConfiguration) { main.post { startGuidance(channel) } }
-        override fun onUnderflow(channel: AudioChannel) { audioOut?.onUnderflow() }
+        override fun onAudioReady(channel: AudioChannel, config: AudioConfiguration) {
+            main.post { startGuidance(channel, config) }
+        }
+        override fun onUnderflow(channel: AudioChannel) {
+            if (ownsSharedState() && channel === guidance) audioOut?.onUnderflow()
+        }
     }
 
     /** Navigation voice (USAGE_ASSISTANCE_NAVIGATION_GUIDANCE) to the car's speakers. */
-    private fun startGuidance(channel: AudioChannel) {
-        if (closed) return
-        val cfg = channel.config ?: return
-        audioOut?.stop()
+    private fun startGuidance(channel: AudioChannel, cfg: AudioConfiguration) {
+        if (!ownsSharedState() || channel !== guidance || channel.config != cfg) return
+        if (audioOut != null && guidanceConfig == cfg) return
+        if (retiringGuidance != null) {
+            pendingGuidance = cfg
+            return
+        }
+        val former = audioOut
+        if (former != null) {
+            // stop() has a bounded join. Do not share this channel/focus with a worker that
+            // is still waiting for its last PCM read or cleaning up its stream.
+            pendingGuidance = cfg
+            retiringGuidance = former
+            audioOut = null
+            guidanceConfig = null
+            former.stop()
+            return
+        }
         val source = AudioPolicySource(context, intArrayOf(USAGE_GUIDANCE), cfg.samplingRate, cfg.numberOfChannels)
         val silence = StartSilence.configured(false, true, aap.headUnitVersion?.first, null, null)
         DiagLog.add("car audio: navigation voice, ${cfg.samplingRate} Hz, ${cfg.numberOfChannels} ch")
-        audioOut = CarAudioOut(source, AudioChannelSink(channel), audioFocus.guidance, silence,
-            onFailed = { main.post { DiagLog.add("car audio: navigation voice failed (${source.failure})") } }).also { it.start() }
+        lateinit var worker: CarAudioOut
+        worker = CarAudioOut(source, AudioChannelSink(channel, cfg), audioFocus.guidance, silence, onFailed = {
+            main.post {
+                if (!ownsSharedState() || audioOut !== worker) return@post
+                audioOut = null
+                guidanceConfig = null
+                DiagLog.add("car audio: navigation voice failed (${source.failure})")
+            }
+        }, onStopped = {
+            main.post {
+                if (!ownsSharedState() || retiringGuidance !== worker) return@post
+                retiringGuidance = null
+                val next = pendingGuidance
+                pendingGuidance = null
+                if (next != null) startGuidance(channel, next)
+            }
+        })
+        guidanceConfig = cfg
+        audioOut = worker
+        worker.start()
+    }
+
+    private fun stopGuidance() {
+        val former = audioOut
+        audioOut = null
+        guidanceConfig = null
+        pendingGuidance = null
+        retiringGuidance = null
+        former?.stop()
     }
 
     // ------------------------------------------------------------------ end
@@ -425,18 +548,41 @@ class CarSession(
         if (closed) return
         closed = true
         main.removeCallbacks(videoFocusCheck)
-        overlay?.close(); overlay = null
+        synchronized(locationLock) {
+            main.removeCallbacks(publishLocation)
+            pendingLocation = null
+            locationPosted = false
+        }
+        inputTarget = null
+        var interrupted = false
+        fun cleanup(name: String, action: () -> Unit) {
+            try {
+                action()
+            } catch (failure: Exception) {
+                Log.w(TAG, "car session cleanup: $name (${failure.javaClass.simpleName})")
+                if (failure is InterruptedException) interrupted = true
+            }
+        }
+        val formerOverlay = overlay.also { overlay = null }
+        cleanup("overlay") { formerOverlay?.close() }
         // Every app opened on the car is stopped, then the display goes.
-        display?.release(); display = null
-        teardownVideo()
-        audioOut?.stop(); audioOut = null
-        audioFocus.close()
-        phoneBridge?.stop(); phoneBridge = null
-        btPairing?.stop(); btPairing = null
-        locationFeed.close()
-        uiModeBefore?.let { m -> runCatching { context.getSystemService(UiModeManager::class.java)?.nightMode = m } }
-        CarState.reset()
-        if (current === this) current = null
+        val formerDisplay = display.also { display = null }
+        cleanup("display") { formerDisplay?.release() }
+        cleanup("video encoder") { teardownVideo() }
+        cleanup("guidance capture") { stopGuidance() }
+        cleanup("audio focus") { audioFocus.close() }
+        val formerPhoneBridge = phoneBridge.also { phoneBridge = null }
+        cleanup("phone status") { formerPhoneBridge?.stop() }
+        val formerPairing = btPairing.also { btPairing = null }
+        cleanup("Bluetooth bridge") { formerPairing?.stop() }
+        cleanup("location providers") { locationFeed.close() }
+        uiModeBefore?.let { m -> cleanup("night mode") { context.getSystemService(UiModeManager::class.java)?.nightMode = m } }
+        if (current === this) {
+            current = null
+            CarState.reset()
+            CallScreen.update(TelephonyManager.CALL_STATE_IDLE, null)
+        }
+        if (interrupted) Thread.currentThread().interrupt()
     }
 
     // ------------------------------------------------------------------ phone

@@ -50,15 +50,16 @@ internal class CarAudioFocus(
      * change their state.
      */
     private val mediaRetry = FocusRetry()
-    // Guards mediaRetry: requests come from the capture thread, answers from the AAP reader, checks on main.
+    // Serializes focus changes, retries and close across capture, reader and main threads.
     private val lock = Any()
     private val check = Runnable { checkMedia() }
 
     /** Music: full focus while it plays. */
     val media = object : CarAudioOut.Focus {
         override fun request(playing: Boolean) {
-            mediaPlaying = playing
             synchronized(lock) {
+                if (closed) return
+                mediaPlaying = playing
                 if (playing) mediaRetry.onRequested(clock()) else mediaRetry.onWithdrawn()
                 scheduleCheck()
                 if (playing) send(AudioFocusRequestType.AUDIO_FOCUS_GAIN, Priority.CONTROL)
@@ -66,21 +67,24 @@ internal class CarAudioFocus(
                 else if (!guidancePlaying) send(AudioFocusRequestType.AUDIO_FOCUS_RELEASE, Priority.AUDIO)
             }
         }
-        override val granted: Boolean get() = mediaFocus
+        override val granted: Boolean get() = !closed && mediaFocus
     }
 
     /** Navigation voice: transient focus that ducks the car's other sound, then back to the music if it plays. */
     val guidance = object : CarAudioOut.Focus {
         override fun request(playing: Boolean) {
-            guidanceAnswered = false
-            guidancePlaying = playing
-            send(when {
-                playing -> AudioFocusRequestType.AUDIO_FOCUS_GAIN_TRANSIENT_MAY_DUCK
-                mediaPlaying -> AudioFocusRequestType.AUDIO_FOCUS_GAIN
-                else -> AudioFocusRequestType.AUDIO_FOCUS_RELEASE
-            }, if (playing) Priority.CONTROL else Priority.AUDIO)
+            synchronized(lock) {
+                if (closed) return
+                guidanceAnswered = false
+                guidancePlaying = playing
+                send(when {
+                    playing -> AudioFocusRequestType.AUDIO_FOCUS_GAIN_TRANSIENT_MAY_DUCK
+                    mediaPlaying -> AudioFocusRequestType.AUDIO_FOCUS_GAIN
+                    else -> AudioFocusRequestType.AUDIO_FOCUS_RELEASE
+                }, if (playing) Priority.CONTROL else Priority.AUDIO)
+            }
         }
-        override val granted: Boolean get() = mediaFocus || guidanceFocusState || guidanceAnswered
+        override val granted: Boolean get() = !closed && (mediaFocus || guidanceFocusState || guidanceAnswered)
     }
 
     /**
@@ -88,18 +92,24 @@ internal class CarAudioFocus(
      * the vehicles.json rule that a GAIN_TRANSIENT means music too.
      */
     fun onCarFocus(notification: AudioFocusNotification, mediaOnGainTransient: Boolean) {
-        // Any word from the car ends the asking. Before mediaFocus changes, which a check reads.
-        val asked = synchronized(lock) { mediaRetry.onAnswered().also { scheduleCheck() } }
-        if (asked != null) DiagLog.add("audio focus: the car answered after $asked asks")
         val state = notification.focusState
-        val answersGuidance = !notification.unsolicited && guidancePlaying
-        if (answersGuidance) {
-            // A call or the car's own source taking over arrives as LOSS_TRANSIENT: not a grant.
-            guidanceAnswered = state != AudioFocusStateType.AUDIO_FOCUS_STATE_LOSS_TRANSIENT
+        val (asked, guidanceReply) = synchronized(lock) {
+            if (closed) return
+            val requested = mediaRetry.onAnswered()
+            scheduleCheck()
+            val guidance = !notification.unsolicited && guidancePlaying
+            if (guidance) {
+                // A car-owned source taking over arrives as LOSS_TRANSIENT: not a grant.
+                guidanceAnswered = state != AudioFocusStateType.AUDIO_FOCUS_STATE_LOSS_TRANSIENT
+            }
+            mediaFocus = mediaAllowed(state, gainTransientIsMedia(guidance, quirk = mediaOnGainTransient))
+            guidanceFocusState = guidanceAllowed(state)
+            requested to guidance
+        }
+        if (asked != null) DiagLog.add("audio focus: the car answered after $asked asks")
+        if (guidanceReply) {
             DiagLog.add("guidance focus: car answered ${state.name.removePrefix("AUDIO_FOCUS_STATE_")}")
         } else DiagLog.add("audio focus: car ${if (notification.unsolicited) "says" else "answered"} ${state.name.removePrefix("AUDIO_FOCUS_STATE_")}")
-        mediaFocus = mediaAllowed(state, gainTransientIsMedia(answersGuidance, quirk = mediaOnGainTransient))
-        guidanceFocusState = guidanceAllowed(state)
     }
 
     /**
@@ -107,6 +117,7 @@ internal class CarAudioFocus(
      * itself, so it is asked again, releasing first as a retry does.
      */
     fun askAgainAfterCall() = synchronized(lock) {
+        if (closed) return@synchronized
         DiagLog.add("audio focus: asking again after the phone's call")
         mediaRetry.onRequested(clock())
         scheduleCheck()
@@ -115,8 +126,14 @@ internal class CarAudioFocus(
     }
 
     /** The session ends: no more asking. */
-    fun close() {
+    fun close() = synchronized(lock) {
         closed = true
+        mediaFocus = false
+        guidanceFocusState = false
+        guidanceAnswered = false
+        mediaPlaying = false
+        guidancePlaying = false
+        mediaRetry.onWithdrawn()
         scheduler.cancel(check)
     }
 
@@ -127,8 +144,8 @@ internal class CarAudioFocus(
     }
 
     private fun checkMedia() {
-        if (closed) return
         val action = synchronized(lock) {
+            if (closed) return
             val now = clock()
             // Kept from before: the request changed nothing, so the car may not answer it.
             if (mediaFocus) mediaRetry.onAnswered()

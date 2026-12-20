@@ -30,10 +30,12 @@ interface CarAudioSink {
     val maxAckGapMs: Long
 }
 
-/** [CarAudioSink] over a session's audio channel. */
-class AudioChannelSink(private val channel: AudioChannel) : CarAudioSink {
+/** [CarAudioSink] over a session's audio channel, with the capture worker's selected format. */
+class AudioChannelSink(
+    private val channel: AudioChannel,
+    override val config: AudioConfiguration,
+) : CarAudioSink {
     override val streamType get() = channel.streamType
-    override val config get() = channel.config
     override val started get() = channel.started
     override val hasRoom get() = channel.hasRoom
     override fun startPlayback() = channel.startPlayback()

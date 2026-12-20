@@ -1,5 +1,16 @@
 # AARE
 
+## Shomer ROM port
+
+This branch is the wired USB projection launcher for the Shomer ROM on the TCL Flip 2
+(Android 11, ARMv7). It projects the phone apps selected in Shomer Settings onto the car display
+and routes navigation prompts through the car. For installation and build integration, see
+[the Shomer ROM notes](rom/README.md).
+
+The upstream project description and hardware reports below are background only. They do not
+describe this branch's standalone install options, wireless projection, dashboard or assistant
+features, or establish head-unit compatibility for this port.
+
 [<img src="https://raw.githubusercontent.com/ImranR98/Obtainium/main/assets/graphics/badge_obtainium.png" alt="Get it on Obtainium" height="54">](https://apps.obtainium.imranr.dev/redirect?r=obtainium://add/https://github.com/prototux/AARE)
 [<img src="https://img.shields.io/badge/Discord-join%20the%20server-5865F2?logo=discord&logoColor=white&style=for-the-badge" alt="Join the Discord server" height="40">](https://discord.gg/FHVPUWHU6E)
 

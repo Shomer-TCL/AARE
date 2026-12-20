@@ -22,6 +22,8 @@ class PhoneLocationFeed(private val context: Context) {
     private val lm = context.getSystemService(LocationManager::class.java)
     private val providers = PROVIDERS
     private val active = HashSet<String>()
+    // Registration can succeed before enabling fails. Still remove what this feed installed.
+    private val registered = HashSet<String>()
     @Volatile private var failed = false
     /** The session ended ([close]): a fix still on its way from the car mustn't add the providers again. */
     @Volatile private var closed = false
@@ -51,9 +53,10 @@ class PhoneLocationFeed(private val context: Context) {
         for (p in providers) {
             runCatching {
                 lm.addTestProvider(p, false, false, false, false, true, true, true, Criteria.POWER_LOW, Criteria.ACCURACY_FINE)
+                registered += p
                 lm.setTestProviderEnabled(p, true)
                 active += p
-            }.onFailure { Log.w(TAG, "addTestProvider $p", it) }
+            }.onFailure { Log.w(TAG, "start test provider $p", it) }
         }
         // Not the mock location app: don't keep trying for every fix.
         if (active.isEmpty()) failed = true
@@ -61,7 +64,9 @@ class PhoneLocationFeed(private val context: Context) {
 
     @Synchronized
     fun stop() {
-        for (p in active) runCatching { lm.removeTestProvider(p) }
+        for (p in registered) runCatching { lm.removeTestProvider(p) }
+            .onFailure { Log.w(TAG, "removeTestProvider $p", it) }
+        registered.clear()
         active.clear()
         failed = false
     }

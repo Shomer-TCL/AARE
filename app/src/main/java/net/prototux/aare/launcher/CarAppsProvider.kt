@@ -18,6 +18,8 @@ import net.prototux.aare.car.CarState
  *  - query  content://net.prototux.aare.carapps/state  one row: connected, head_unit, driving, night, display_id
  */
 class CarAppsProvider : ContentProvider() {
+    private val appsLock = Any()
+
     override fun onCreate() = true
 
     override fun query(uri: Uri, projection: Array<out String>?, selection: String?, selectionArgs: Array<out String>?, sortOrder: String?): Cursor? {
@@ -47,11 +49,13 @@ class CarAppsProvider : ContentProvider() {
         if (uri.lastPathSegment != "apps") return 0
         val pkg = values?.getAsString("package")?.takeIf { it.isNotBlank() } ?: return 0
         val on = values.getAsBoolean("chosen") ?: return 0
-        val prefs = Prefs(ctx)
-        val now = (prefs.carApps ?: CarApps.DEFAULTS).toMutableSet()
-        val changed = if (on) now.add(pkg) else now.remove(pkg)
-        if (!changed) return 0
-        prefs.carApps = now
+        synchronized(appsLock) {
+            val prefs = Prefs(ctx)
+            val now = (prefs.carApps ?: CarApps.DEFAULTS).toMutableSet()
+            val changed = if (on) now.add(pkg) else now.remove(pkg)
+            if (!changed) return 0
+            prefs.carApps = now
+        }
         changedApps()
         return 1
     }
@@ -59,7 +63,7 @@ class CarAppsProvider : ContentProvider() {
     override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?): Int {
         val ctx = context ?: return 0
         if (uri.lastPathSegment != "apps") return 0
-        Prefs(ctx).carApps = null
+        synchronized(appsLock) { Prefs(ctx).carApps = null }
         changedApps()
         return 1
     }

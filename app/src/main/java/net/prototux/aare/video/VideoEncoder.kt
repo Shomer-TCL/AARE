@@ -68,7 +68,7 @@ class VideoEncoder(
         fun onError(e: Exception)
     }
 
-    private var codec: MediaCodec? = null
+    @Volatile private var codec: MediaCodec? = null
     private var thread: HandlerThread? = null
     lateinit var inputSurface: Surface
         private set
@@ -147,6 +147,7 @@ class VideoEncoder(
             codec = c
             net.prototux.aare.SessionAapLog.i("video encoder ${c.name} ${width}x$height@$fps ${bitrate / 1000} kb/s")
         } catch (e: Throwable) {
+            codec = null
             surface?.let { runCatching { it.release() } }
             c?.let { runCatching { it.release() } }
             t.quitSafely()
@@ -217,9 +218,15 @@ class VideoEncoder(
                             info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0)
                     }
                 }
-                codec.releaseOutputBuffer(index, false)
             } catch (e: IllegalStateException) {
-                // released while a callback was in flight
+                // The codec may have been stopped while this callback was in flight.
+            } finally {
+                // A callback owns this index even when reading or handing off the buffer fails.
+                try {
+                    codec.releaseOutputBuffer(index, false)
+                } catch (_: IllegalStateException) {
+                    // Stopping the codec also releases its outstanding buffers.
+                }
             }
         }
 

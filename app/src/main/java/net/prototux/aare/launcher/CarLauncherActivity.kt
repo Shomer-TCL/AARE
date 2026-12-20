@@ -64,13 +64,13 @@ class CarLauncherActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
-        CarOverlay.current?.setHomeVisible(false)
+        display?.displayId?.let { CarOverlay.onDisplay(it)?.setHomeVisible(false) }
         refresh()
     }
 
     override fun onPause() {
         super.onPause()
-        CarOverlay.current?.setHomeVisible(true)
+        display?.displayId?.let { CarOverlay.onDisplay(it)?.setHomeVisible(true) }
     }
 
     override fun onDestroy() {
@@ -82,14 +82,19 @@ class CarLauncherActivity : Activity() {
     override fun onBackPressed() = Unit // home stays home
 
     private fun open(pkg: String) {
-        net.prototux.aare.car.CarSession.current?.open(pkg)
+        val displayId = display?.displayId ?: return
+        net.prototux.aare.car.CarSession.current?.open(pkg, displayId)
     }
 
     fun refresh() {
+        if (isFinishing || isDestroyed || !::grid.isInitialized) return
+        val selectedPackage = apps.getOrNull(grid.selectedItemPosition)?.activityInfo?.packageName
         apps = CarApps.shown(this)
         empty.visibility = if (apps.isEmpty()) View.VISIBLE else View.GONE
         grid.visibility = if (apps.isEmpty()) View.GONE else View.VISIBLE
         grid.adapter = Adapter()
+        val position = apps.indexOfFirst { it.activityInfo.packageName == selectedPackage }
+        if (position >= 0) grid.setSelection(position)
     }
 
     private inner class Adapter : BaseAdapter() {
@@ -125,6 +130,10 @@ class CarLauncherActivity : Activity() {
         fun refreshAll() = instances.forEach { ref -> ref.get()?.let { a -> a.runOnUiThread { if (!a.isFinishing) a.refresh() } } }
 
         /** The car is gone. */
-        fun finishAll() = instances.forEach { ref -> ref.get()?.let { a -> a.runOnUiThread { a.finish() } } }
+        fun finishOnDisplay(displayId: Int) = instances.forEach { ref ->
+            ref.get()?.let { a ->
+                a.runOnUiThread { if (a.display?.displayId == displayId) a.finish() }
+            }
+        }
     }
 }

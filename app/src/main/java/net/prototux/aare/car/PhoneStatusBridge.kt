@@ -33,7 +33,8 @@ import net.prototux.aare.aap.channels.sendBatteryStatus
  * level and whether calls are possible on the control channel.
  *
  * Android only tells a non-dialer app about one call (idle, ringing or off-hook), so at most one
- * call is reported. Everything runs on its own thread: contact lookups read the disk.
+ * call is reported. Contact lookups run on the bridge thread. Call buttons and launcher state
+ * are dispatched on the main thread, where the session owner can be checked.
  */
 @SuppressLint("MissingPermission") // every permission is checked, or the call is wrapped
 class PhoneStatusBridge(
@@ -41,10 +42,14 @@ class PhoneStatusBridge(
     private val aap: AapSession,
     /** Null when the head unit has no phone status service: battery and call availability still go out. */
     private val channel: PhoneStatusChannel?,
+    private val main: Handler,
+    private val isCurrent: () -> Boolean,
 ) {
     private val thread = HandlerThread("aare-phonestatus").apply { start() }
     private val handler = Handler(thread.looper)
     @Volatile private var running = false
+
+    private fun ownsBridge() = running && isCurrent() && !aap.isClosed
 
     private var lastBattery = -1
     private var lastCritical = false
@@ -58,8 +63,8 @@ class PhoneStatusBridge(
     private var callSinceMs = 0L
     /** The current call already went off-hook (answered or dialled): [callSinceMs] is its start. */
     private var wasOffhook = false
-    /** The number the phone-state broadcast gave for the current call (needs READ_CALL_LOG). */
-    private var heardNumber: String? = null
+    /** Keep a waiting call's broadcast from filling an already-active call's unknown number. */
+    private var canFillOffhookNumber = true
     /** The active call's number: kept across a waiting call's RINGING/OFFHOOK blip so declining it doesn't lose it. */
     private var activeNumber: String? = null
     /** Whoever is ringing in right now: a fresh incoming call, or a second one waiting. */
@@ -74,19 +79,24 @@ class PhoneStatusBridge(
     private val callReceiver = object : BroadcastReceiver() {
         @Suppress("DEPRECATION") // EXTRA_INCOMING_NUMBER: still the only number a non-dialer app gets
         override fun onReceive(c: Context, i: Intent) {
-            // Sent twice with READ_CALL_LOG, once with the number and once without; an idle one
-            // must not leave a number behind for the next call.
-            val number = i.getStringExtra(TelephonyManager.EXTRA_INCOMING_NUMBER)
-            if (i.getStringExtra(TelephonyManager.EXTRA_STATE) != TelephonyManager.EXTRA_STATE_IDLE && !number.isNullOrBlank()) heardNumber = number
-            refresh()
+            if (!ownsBridge()) return
+            // Sent twice with READ_CALL_LOG, once with the number and once without. Only
+            // associate the number with a matching live state in refresh().
+            val observedState = when (i.getStringExtra(TelephonyManager.EXTRA_STATE)) {
+                TelephonyManager.EXTRA_STATE_RINGING -> TelephonyManager.CALL_STATE_RINGING
+                TelephonyManager.EXTRA_STATE_OFFHOOK -> TelephonyManager.CALL_STATE_OFFHOOK
+                else -> null
+            }
+            val number = if (observedState != null) i.getStringExtra(TelephonyManager.EXTRA_INCOMING_NUMBER) else null
+            refresh(observedState, number)
         }
     }
     private val tick = object : Runnable {
         override fun run() {
-            if (!running) return
+            if (!ownsBridge()) return
             refresh()
             // Every second during a call, for its duration; otherwise just signal and availability.
-            handler.postDelayed(this, if (callState == TelephonyManager.CALL_STATE_IDLE) IDLE_TICK_MS else CALL_TICK_MS)
+            if (ownsBridge()) handler.postDelayed(this, if (callState == TelephonyManager.CALL_STATE_IDLE) IDLE_TICK_MS else CALL_TICK_MS)
         }
     }
 
@@ -102,7 +112,6 @@ class PhoneStatusBridge(
 
     fun stop() {
         running = false
-        CallScreen.update(TelephonyManager.CALL_STATE_IDLE, null)
         runCatching { context.unregisterReceiver(batteryReceiver) }
         runCatching { context.unregisterReceiver(callReceiver) }
         handler.removeCallbacksAndMessages(null)
@@ -111,7 +120,8 @@ class PhoneStatusBridge(
 
     /** The car's own call buttons. Called on the session's reader thread. */
     fun onInput(input: PhoneStatusInput) {
-        handler.post {
+        main.post {
+            if (!ownsBridge()) return@post
             val state = Calls.state(context)
             Log.i(TAG, "car phone input ${input.input.action} (call state $state)")
             when (input.input.action) {
@@ -122,14 +132,14 @@ class PhoneStatusBridge(
                 // Placing a call from the car's input is left out: a stray press must never dial.
                 else -> Unit
             }
-            refresh()
+            handler.post { refresh() }
         }
     }
 
     // ------------------------------------------------------------------ battery
 
     private fun onBattery(i: Intent) {
-        if (!running) return
+        if (!ownsBridge()) return
         val level = i.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
         if (level < 0) return
         val scale = i.getIntExtra(BatteryManager.EXTRA_SCALE, 100).takeIf { it > 0 } ?: 100
@@ -140,7 +150,8 @@ class PhoneStatusBridge(
         lastBattery = percent
         lastCritical = critical
         if (firstBattery < 0) { firstBattery = percent; firstBatteryAtMs = SystemClock.elapsedRealtime() }
-        aap.sendBatteryStatus(percent, critical, timeRemainingS(percent))
+        val remaining = timeRemainingS(percent)
+        if (ownsBridge()) aap.sendBatteryStatus(percent, critical, remaining)
     }
 
     /**
@@ -161,40 +172,55 @@ class PhoneStatusBridge(
 
     // ------------------------------------------------------------------ calls and signal
 
-    private fun refresh() {
-        if (!running || aap.isClosed) return
+    private fun refresh(observedState: Int? = null, observedNumber: String? = null) {
+        if (!ownsBridge()) return
         val state = Calls.state(context)
+        val liveNumber = observedNumber?.takeIf { observedState == state && it.isNotBlank() }
         val now = SystemClock.elapsedRealtime()
         if (state != callState) {
-            // The duration counts from the answer (or the dial), not from the first ring. Call
-            // waiting goes OFFHOOK -> RINGING -> OFFHOOK: only the call's first off-hook starts
-            // it, not the waiting call's blip on an already-active one.
-            if (state == TelephonyManager.CALL_STATE_OFFHOOK && !wasOffhook) { callSinceMs = now; wasOffhook = true }
-            if (state == TelephonyManager.CALL_STATE_IDLE) { heardNumber = null; activeNumber = null; ringingNumber = null; wasOffhook = false }
-            // Straight to off-hook is an outgoing call, which may not say its number: if it was
-            // just dialled from the car, use that.
-            if (callState == TelephonyManager.CALL_STATE_IDLE && state == TelephonyManager.CALL_STATE_OFFHOOK) {
-                activeNumber = Calls.lastPlaced?.takeIf { now - it.second < 30_000 }?.first
-            }
-            // A ringing call just got answered: it becomes the active one. If there was already
-            // an active number, this OFFHOOK is a waiting call being declined, not an answer.
-            if (callState == TelephonyManager.CALL_STATE_RINGING && state == TelephonyManager.CALL_STATE_OFFHOOK && activeNumber == null) {
-                activeNumber = ringingNumber
+            when (state) {
+                TelephonyManager.CALL_STATE_IDLE -> {
+                    activeNumber = null
+                    ringingNumber = null
+                    wasOffhook = false
+                    canFillOffhookNumber = true
+                }
+                TelephonyManager.CALL_STATE_RINGING -> {
+                    // A fresh or waiting call must not borrow a previous caller's number.
+                    ringingNumber = null
+                    if (wasOffhook) canFillOffhookNumber = false
+                }
+                TelephonyManager.CALL_STATE_OFFHOOK -> {
+                    // The first answer/dial starts the timer. After call waiting, the phone
+                    // cannot identify which call remained active, so preserve its existing state.
+                    if (!wasOffhook) {
+                        callSinceMs = now
+                        activeNumber = if (callState == TelephonyManager.CALL_STATE_RINGING) ringingNumber
+                            else Calls.lastPlaced?.takeIf { now - it.second < 30_000 }?.first
+                        wasOffhook = true
+                    }
+                    ringingNumber = null
+                }
             }
             callState = state
         }
-        if (state == TelephonyManager.CALL_STATE_RINGING) heardNumber?.let { ringingNumber = it }
-        else if (state == TelephonyManager.CALL_STATE_OFFHOOK && activeNumber == null) heardNumber?.let { activeNumber = it }
+        if (liveNumber != null) {
+            if (state == TelephonyManager.CALL_STATE_RINGING) ringingNumber = liveNumber
+            else if (state == TelephonyManager.CALL_STATE_OFFHOOK && activeNumber == null && canFillOffhookNumber) activeNumber = liveNumber
+        }
         // The launcher's call screen on the car display.
         val shownNumber = if (state == TelephonyManager.CALL_STATE_RINGING) ringingNumber else activeNumber
-        CallScreen.update(state, shownNumber?.let { n -> lookup(n)?.name ?: n })
+        val who = shownNumber?.let { n -> lookup(n)?.name ?: n }
+        main.post {
+            if (ownsBridge()) CallScreen.update(state, who)
+        }
         val ch = channel ?: return
         val status = PhoneStatus.newBuilder()
         // A signal strength is always sent: no SIM (or no reading) is 0 bars.
         status.setSignalStrength(signal() ?: 0)
         if (state != TelephonyManager.CALL_STATE_IDLE) status.addCalls(call(state, now))
         val built = status.build()
-        if (built == lastSent) return
+        if (built == lastSent || !ownsBridge()) return
         lastSent = built
         ch.status(built)
     }
@@ -226,6 +252,7 @@ class PhoneStatusBridge(
 
     /** Name, number type and photo of [number]'s contact, once per number per connection. */
     private fun lookup(number: String): Contact? {
+        if (!ownsBridge()) return null
         if (contacts.containsKey(number)) return contacts[number]
         val found = if (context.checkSelfPermission(Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) null else runCatching {
             val uri = Uri.withAppendedPath(ContactsContract.PhoneLookup.CONTENT_FILTER_URI, Uri.encode(number))
@@ -252,7 +279,11 @@ class PhoneStatusBridge(
     private fun thumbnail(uri: Uri): ByteArray? = runCatching {
         val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return@runCatching null
         val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return@runCatching null
-        CarImage.toCarPng(bmp, THUMB_SIZE)
+        try {
+            CarImage.toCarPng(bmp, THUMB_SIZE)
+        } finally {
+            bmp.recycle()
+        }
     }.getOrNull()
 
     companion object {

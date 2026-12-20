@@ -1,10 +1,11 @@
 package net.prototux.aare.car
 
 import android.telephony.TelephonyManager
+import android.util.Log
 
 /**
  * The current call for the launcher's call screen: [PhoneStatusBridge] updates it, the launcher
- * on the car display listens. Listeners are called on the bridge's thread.
+ * on the car display listens. Session updates and listeners run on the main thread.
  */
 object CallScreen {
     fun interface Listener {
@@ -21,7 +22,13 @@ object CallScreen {
         if (state == this.state && who == this.who) return
         this.state = state
         this.who = who
-        listeners.forEach { it.onCall(state, who) }
+        listeners.forEach { listener ->
+            try {
+                listener.onCall(state, who)
+            } catch (failure: Exception) {
+                Log.w("AareCallScreen", "call screen observer failed (${failure.javaClass.simpleName})")
+            }
+        }
     }
 
     fun listen(l: Listener) { listeners += l }
