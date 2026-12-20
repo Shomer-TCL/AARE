@@ -12,7 +12,7 @@ android {
     }
 
     defaultConfig {
-        applicationId = "net.prototux.aare"
+        applicationId = "com.shomer.aare"
         // The Shomer ROM is Android 11; the hidden display, injection and audio policy are used
         // as they work there.
         minSdk = 30

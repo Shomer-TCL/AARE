@@ -2,14 +2,14 @@
 <!--
   AARE car launcher: Android Auto over USB, the chosen apps on a hidden display streamed to the car.
   A platform-signed privileged app in the Shomer ROM: the privileged permissions below are granted
-  by rom/privapp-permissions-net.prototux.aare.xml, the signature ones by the platform key.
+  by rom/privapp-permissions-com.shomer.aare.xml, the signature ones by the platform key.
 -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
     <!-- Who may read and choose the car apps: the platform (shomer-settings) and privileged apps. -->
     <permission
-        android:name="net.prototux.aare.permission.CAR_APPS"
+        android:name="com.shomer.aare.permission.CAR_APPS"
         android:label="Choose the apps shown in the car"
         android:protectionLevel="signature|privileged" />
 
@@ -60,7 +60,7 @@
 
         <!-- Wired head units switch the phone to accessory mode with these strings. -->
         <activity
-            android:name=".transport.UsbAccessoryActivity"
+            android:name="net.prototux.aare.transport.UsbAccessoryActivity"
             android:exported="true"
             android:excludeFromRecents="true"
             android:noHistory="true"
@@ -76,7 +76,7 @@
 
         <!-- The launcher on the car's screen: never on the phone. -->
         <activity
-            android:name=".launcher.CarLauncherActivity"
+            android:name="net.prototux.aare.launcher.CarLauncherActivity"
             android:exported="false"
             android:excludeFromRecents="true"
             android:launchMode="singleTask"
@@ -86,12 +86,12 @@
             android:theme="@style/Theme.Aare.Car" />
 
         <service
-            android:name=".service.ProjectionService"
+            android:name="net.prototux.aare.service.ProjectionService"
             android:exported="false"
             android:foregroundServiceType="connectedDevice" />
 
         <receiver
-            android:name=".service.BootReceiver"
+            android:name="net.prototux.aare.service.BootReceiver"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
@@ -101,9 +101,9 @@
 
         <!-- The car apps list and the car's state, for shomer-settings. -->
         <provider
-            android:name=".launcher.CarAppsProvider"
-            android:authorities="net.prototux.aare.carapps"
+            android:name="net.prototux.aare.launcher.CarAppsProvider"
+            android:authorities="com.shomer.aare.carapps"
             android:exported="true"
-            android:permission="net.prototux.aare.permission.CAR_APPS" />
+            android:permission="com.shomer.aare.permission.CAR_APPS" />
     </application>
 </manifest>

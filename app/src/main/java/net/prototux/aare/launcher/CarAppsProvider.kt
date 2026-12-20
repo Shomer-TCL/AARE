@@ -9,13 +9,13 @@ import net.prototux.aare.Prefs
 import net.prototux.aare.car.CarState
 
 /**
- * How Shomer Settings (or adb) chooses the car launcher's apps; AARE itself has no screen. Guarded by
- * the signature permission net.prototux.aare.permission.CAR_APPS (see the manifest).
+ * How the same-signed ROM Settings app chooses the car launcher's apps; AARE itself has no screen. Guarded by
+ * the signature permission com.shomer.aare.permission.CAR_APPS (see the manifest).
  *
- *  - query  content://net.prototux.aare.carapps/apps   rows: package, label, chosen (0/1), nav (0/1)
- *  - update content://net.prototux.aare.carapps/apps   values: package (String), chosen (Boolean)
- *  - delete content://net.prototux.aare.carapps/apps   back to the defaults (the navigation apps)
- *  - query  content://net.prototux.aare.carapps/state  one row: connected, head_unit, driving, night, display_id
+ *  - query  content://com.shomer.aare.carapps/apps   rows: package, label, chosen (0/1), nav (0/1)
+ *  - update content://com.shomer.aare.carapps/apps   values: package (String), chosen (Boolean)
+ *  - delete content://com.shomer.aare.carapps/apps   back to the defaults (the navigation apps)
+ *  - query  content://com.shomer.aare.carapps/state  one row: connected, head_unit, driving, night, display_id
  */
 class CarAppsProvider : ContentProvider() {
     private val appsLock = Any()
@@ -77,7 +77,7 @@ class CarAppsProvider : ContentProvider() {
     override fun getType(uri: Uri): String? = null
 
     companion object {
-        const val AUTHORITY = "net.prototux.aare.carapps"
+        const val AUTHORITY = "com.shomer.aare.carapps"
         val APPS: Uri = Uri.parse("content://$AUTHORITY/apps")
     }
 }

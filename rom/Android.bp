@@ -7,14 +7,14 @@ android_app_import {
     privileged: true,
     dex_preopt: { enabled: false },
     required: [
-        "privapp-permissions-net.prototux.aare.xml",
+        "privapp-permissions-com.shomer.aare.xml",
         "android.software.activities_on_secondary_displays.xml",
     ],
 }
 
 prebuilt_etc {
-    name: "privapp-permissions-net.prototux.aare.xml",
-    src: "privapp-permissions-net.prototux.aare.xml",
+    name: "privapp-permissions-com.shomer.aare.xml",
+    src: "privapp-permissions-com.shomer.aare.xml",
     sub_dir: "permissions",
 }
 

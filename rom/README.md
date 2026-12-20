@@ -1,11 +1,12 @@
 # AARE in the Shomer ROM
 
-AARE is a privileged app signed with the platform key. It shows a launcher and the chosen apps on a hidden display, streamed to the car over USB Android Auto. Nothing in this folder changes the ROM image by itself. These are the files and settings the ROM build adds.
+AARE (`com.shomer.aare`) is a privileged app signed with the platform key. It shows a launcher and the chosen apps on a hidden display, streamed to the car over USB Android Auto. Nothing in this folder changes the ROM image by itself. These are the files and settings the ROM build adds. Provision the `AARE` module and the matching
+`com.shomer.settings` app together. The source namespace `net.prototux.aare` is not the package ID.
 
 ## Files
 
 - `Android.bp`: installs `AARE.apk` (the release build, unsigned or production-signed) as `/system/priv-app/AARE` with `certificate: "platform"`.
-- `privapp-permissions-net.prototux.aare.xml`: goes to `/system/etc/permissions/`. It grants the privileged permissions AARE asks for. With `ro.control_privapp_permissions=enforce` the phone will not boot if one is missing.
+- `privapp-permissions-com.shomer.aare.xml`: goes to `/system/etc/permissions/`. It grants the privileged permissions AARE asks for. With `ro.control_privapp_permissions=enforce` the phone will not boot if one is missing.
 - `android.software.activities_on_secondary_displays.xml`: goes to `/system/etc/permissions/`. It turns multi-display on (Android Go builds leave it off).
 
 ## Settings
@@ -24,8 +25,17 @@ AARE is a privileged app signed with the platform key. It shows a launcher and t
 
 ## Choosing the car apps
 
-shomer-settings has a "Car apps" page. It reads and writes the list through AARE's provider (`content://net.prototux.aare.carapps/apps`), which is guarded by `net.prototux.aare.permission.CAR_APPS` (signature|privileged). Until something is picked, the navigation apps installed on the phone show: Waze, Google Maps, OsmAnd, Organic Maps and com.shomer.maps.
+shomer-settings has a "Car apps" page. It reads and writes the list through AARE's provider (`content://com.shomer.aare.carapps/apps`), which is guarded by `com.shomer.aare.permission.CAR_APPS` (signature|privileged). Until something is picked, the navigation apps installed on the phone show: Waze, Google Maps, OsmAnd, Organic Maps and com.shomer.maps.
 
-## Certificate
+## First setup and device verification
 
-AARE downloads Android Auto's certificate on its own and renews it about once a day after boot and after each drive, never while a car is connected. It has no UI. INTERNET is used only for this.
+Use the Android 11 Shomer image and a wired USB Android Auto head unit you are authorized to test.
+Check that the system image contains the `AARE` module, that the packaged application ID is
+`com.shomer.aare`, and that the privileged-permission XML sits on the same partition as the APK.
+AARE has no phone launcher icon. Select apps in **Settings → Car apps**, then connect the USB accessory
+and accept the normal device prompt if Android shows one. A new image requires fresh package-owned
+USB and app preferences; the ROM build does not copy another package's state.
+
+Check the hidden display, focus/input, audio, calls, and reconnect/flip behavior on a physical test
+Flip 2 and a compatible head unit. Emulator installation, provider access denial, and simulated protocol
+sessions do not verify these hardware paths. Source/CI does not provision, sign, flash, or release the ROM.

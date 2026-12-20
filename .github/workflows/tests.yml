@@ -1,0 +1,60 @@
+name: AARE tests
+
+on:
+  workflow_dispatch:
+  # Run the newly installed test pipeline once, without building on unrelated main commits.
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/tests.yml
+      - .github/scripts/aare-e2e.py
+  pull_request:
+    branches: [main]
+    paths:
+      - app/**
+      - aap/**
+      - rom/**
+      - gradle/**
+      - '**/*.gradle.kts'
+      - gradle.properties
+      - gradlew
+      - .github/workflows/tests.yml
+      - .github/scripts/aare-e2e.py
+
+permissions:
+  contents: read
+
+jobs:
+  android-tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Install pinned Android build tools
+        run: sdkmanager "platforms;android-37" "build-tools;36.0.0"
+      - name: Build a debug APK and run JVM tests
+        run: ./gradlew --no-daemon :aap:test :app:testDebugUnitTest :app:assembleDebug
+      - name: Verify APK application ID
+        shell: bash
+        run: |
+          "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging app/build/outputs/apk/debug/app-debug.apk |
+            grep -E "^package: name='com\.shomer\.aare' "
+      - name: Enable Android emulator acceleration
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Check the installed package and denied provider access on Android 11
+        uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
+        with:
+          api-level: 30
+          target: default
+          arch: x86_64
+          disable-animations: true
+          script: python3 .github/scripts/aare-e2e.py
