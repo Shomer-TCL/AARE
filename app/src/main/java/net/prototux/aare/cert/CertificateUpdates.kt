@@ -6,6 +6,7 @@ import net.prototux.aare.DiagLog
 import net.prototux.aare.Prefs
 import net.prototux.aare.service.ProjectionService
 import java.util.Date
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
 
 /**
@@ -23,23 +24,32 @@ object CertificateUpdates {
     /** Without any Google certificate, try again this soon after a failure. */
     private const val RETRY_MS = 60 * 60 * 1000L
 
-    @Volatile private var checking = false
+    private val checking = AtomicBoolean(false)
 
-    /** Checks the repository on a background thread if a check is due. Returns at once. */
+    /** Do the on-disk eligibility check on the same worker as the existing update. */
     fun refresh(context: Context) {
         val app = context.applicationContext
-        if (ProjectionService.connected || checking) return
-        val prefs = Prefs(app)
-        val have = CertificateStore(app).hasGoogleCertificate()
-        val since = System.currentTimeMillis() - prefs.certUpdateLastCheckMs
-        if (since in 0 until (if (have) DAY_MS else RETRY_MS)) return
-        checking = true
-        thread(isDaemon = true, name = "aare-cert-update") {
-            try {
-                update(app, prefs)
-            } finally {
-                checking = false
+        if (ProjectionService.connected || !checking.compareAndSet(false, true)) return
+        try {
+            thread(isDaemon = true, name = "aare-cert-update") {
+                try {
+                    if (!ProjectionService.connected) {
+                        val prefs = Prefs(app)
+                        val have = CertificateStore(app).hasGoogleCertificate()
+                        val since = System.currentTimeMillis() - prefs.certUpdateLastCheckMs
+                        if (since !in 0 until (if (have) DAY_MS else RETRY_MS) && !ProjectionService.connected) {
+                            update(app, prefs)
+                        }
+                    }
+                } catch (e: Exception) {
+                    Log.i(TAG, "certificate update eligibility check failed: ${e.message}")
+                } finally {
+                    checking.set(false)
+                }
             }
+        } catch (e: RuntimeException) {
+            checking.set(false)
+            Log.i(TAG, "could not schedule certificate update: ${e.message}")
         }
     }
 
