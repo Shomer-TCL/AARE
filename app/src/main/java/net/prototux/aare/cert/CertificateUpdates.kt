@@ -25,20 +25,31 @@ object CertificateUpdates {
 
     @Volatile private var checking = false
 
-    /** Checks the repository on a background thread if a check is due. Returns at once. */
-    fun refresh(context: Context) {
+    /**
+     * Checks the repository on a background thread if a check is due. Returns at once; the
+     * certificate store is read there too (on first run it generates a key). [onLocalCheckDone]
+     * runs on that thread once the store has been read, before any download.
+     */
+    fun refresh(context: Context, onLocalCheckDone: () -> Unit = {}) {
         val app = context.applicationContext
-        if (ProjectionService.connected || checking) return
-        val prefs = Prefs(app)
-        val have = CertificateStore(app).hasGoogleCertificate()
-        val since = System.currentTimeMillis() - prefs.certUpdateLastCheckMs
-        if (since in 0 until (if (have) DAY_MS else RETRY_MS)) return
+        if (ProjectionService.connected || checking) {
+            onLocalCheckDone()
+            return
+        }
         checking = true
         thread(isDaemon = true, name = "aare-cert-update") {
+            var localDone = false
             try {
-                update(app, prefs)
+                val prefs = Prefs(app)
+                val have = CertificateStore(app).hasGoogleCertificate()
+                val since = System.currentTimeMillis() - prefs.certUpdateLastCheckMs
+                val due = since !in 0 until (if (have) DAY_MS else RETRY_MS)
+                localDone = true
+                onLocalCheckDone()
+                if (due) update(app, prefs)
             } finally {
                 checking = false
+                if (!localDone) onLocalCheckDone()
             }
         }
     }

@@ -65,7 +65,7 @@ class CarLauncherActivity : Activity() {
     override fun onResume() {
         super.onResume()
         display?.displayId?.let { CarOverlay.onDisplay(it)?.setHomeVisible(false) }
-        refresh()
+        // No reload here: onCreate loads the apps, and refreshAll() reloads them when the choice changes.
     }
 
     override fun onPause() {

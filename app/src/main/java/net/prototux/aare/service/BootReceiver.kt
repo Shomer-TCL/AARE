@@ -9,7 +9,9 @@ import net.prototux.aare.cert.CertificateUpdates
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action == Intent.ACTION_BOOT_COMPLETED || intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) {
-            CertificateUpdates.refresh(context)
+            // The certificate store is read off the main thread; keep the receiver alive until then.
+            val pending = goAsync()
+            CertificateUpdates.refresh(context) { pending.finish() }
         }
     }
 }

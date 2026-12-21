@@ -25,7 +25,7 @@ AARE (`com.shomer.aare`) is a privileged app signed with the platform key. It sh
 
 ## Choosing the car apps
 
-shomer-settings has a "Car apps" page. It reads and writes the list through AARE's provider (`content://com.shomer.aare.carapps/apps`), which is guarded by `com.shomer.aare.permission.CAR_APPS` (signature|privileged). Until something is picked, the navigation apps installed on the phone show: Waze, Google Maps, OsmAnd, Organic Maps and com.shomer.maps.
+shomer-settings has a "Car apps" page. It reads and writes the list through AARE's provider (`content://com.shomer.aare.carapps/apps`), which is guarded by `com.shomer.aare.permission.CAR_APPS` (signature|privileged). Until something is picked, the navigation apps installed on the phone show: com.shomer.maps, Organic Maps and OsmAnd (Waze and Google Maps only when picked).
 
 ## First setup and device verification
 

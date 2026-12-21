@@ -200,7 +200,9 @@ class ProjectionService : Service() {
             }
             val callback = Intent(ACTION_USB_PERMISSION).setPackage(packageName)
                 .putExtra(EXTRA_PERMISSION_GENERATION, generation)
-            val pi = PendingIntent.getBroadcast(this, generation.toInt(), callback, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_ONE_SHOT)
+            // The system fills in the accessory and the grant, so the intent must stay mutable (required from API 31).
+            val mutable = if (android.os.Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0
+            val pi = PendingIntent.getBroadcast(this, generation.toInt(), callback, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_ONE_SHOT or mutable)
             permissionCallback = pi
             log("USB: asking for permission to use the accessory")
             usb.requestPermission(acc, pi)

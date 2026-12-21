@@ -88,6 +88,9 @@ class Cryptor(
     private var netOut: ByteBuffer = ByteBuffer.allocate(session.packetBufferSize)
     private var appIn: ByteBuffer = ByteBuffer.allocate(session.applicationBufferSize)
     private val empty = ByteBuffer.allocate(0)
+    /** Reused per direction (like [netOut] and [appIn]), so each frame chunk doesn't make a new stream. */
+    private val encryptOut = java.io.ByteArrayOutputStream(session.packetBufferSize)
+    private val decryptOut = java.io.ByteArrayOutputStream(session.applicationBufferSize)
 
     @Volatile var handshakeDone = false
         private set(value) {
@@ -162,7 +165,7 @@ class Cryptor(
     /** Encrypts one plaintext chunk (≤ [Frame.MAX_PAYLOAD]) into TLS record bytes. */
     fun encrypt(plain: ByteArray, offset: Int, length: Int): ByteArray {
         val input = ByteBuffer.wrap(plain, offset, length)
-        val out = java.io.ByteArrayOutputStream(length + 64)
+        val out = encryptOut.apply { reset() }
         while (input.hasRemaining()) {
             netOut.clear()
             val r = engine.wrap(input, netOut)
@@ -180,7 +183,7 @@ class Cryptor(
     /** Decrypts the TLS record(s) of one frame payload. */
     fun decrypt(record: ByteArray, offset: Int, length: Int): ByteArray {
         val input = ByteBuffer.wrap(record, offset, length)
-        val out = java.io.ByteArrayOutputStream(length)
+        val out = decryptOut.apply { reset() }
         while (input.hasRemaining()) {
             appIn.clear()
             val r = engine.unwrap(input, appIn)
