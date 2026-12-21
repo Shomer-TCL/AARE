@@ -24,7 +24,9 @@ object CarApps {
         return pm.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0)
             .filter { it.activityInfo.packageName != context.packageName }
             .distinctBy { it.activityInfo.packageName }
-            .sortedBy { it.loadLabel(pm).toString().lowercase() }
+            .map { it to it.loadLabel(pm).toString().lowercase() } // each label loaded once, not per comparison
+            .sortedBy { it.second }
+            .map { it.first }
     }
 
     /** The chosen packages (installed or not). */
