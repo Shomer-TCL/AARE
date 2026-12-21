@@ -23,6 +23,29 @@ AARE (`com.shomer.aare`) is a privileged app signed with the platform key. It sh
 - The keyguard freezes the car picture. AARE turns it off while a car is connected (DISABLE_KEYGUARD) and turns it back on when the car goes. Nothing else is needed, unless a secure lock (a PIN) is set: then the keyguard can't be turned off this way.
 - Nothing is needed for the mock location: AARE grants itself the app op (MANAGE_APP_OPS_MODES) while it feeds the car's GPS.
 
+## Runtime permissions (pre-granted by the ROM)
+
+AARE never asks for runtime permissions and has no screen to ask from, so the ROM must grant them. Without them the car's call screen, answer/hang-up buttons and caller names fail quietly. Put this file in `/system/etc/default-permissions/` (for example `default-permissions-com.shomer.aare.xml`, installed with a `prebuilt_etc` that has `sub_dir: "default-permissions"`):
+
+```xml
+<?xml version="1.0" encoding="utf-8"?>
+<exceptions>
+    <exception package="com.shomer.aare">
+        <!-- call state, answer and end calls from the car -->
+        <permission name="android.permission.READ_PHONE_STATE" fixed="false" />
+        <permission name="android.permission.ANSWER_PHONE_CALLS" fixed="false" />
+        <!-- the caller's number in the phone-state broadcast -->
+        <permission name="android.permission.READ_CALL_LOG" fixed="false" />
+        <!-- caller name, number type and photo on the car screen -->
+        <permission name="android.permission.READ_CONTACTS" fixed="false" />
+    </exception>
+</exceptions>
+```
+
+The default grants are applied on the first boot of a new image (or after a fingerprint change). Check with `adb shell dumpsys package com.shomer.aare` that the four show `granted=true` under runtime permissions.
+
+The manifest also lists ACCESS_FINE_LOCATION and ACCESS_COARSE_LOCATION, but AARE does not read the phone's location: the car's GPS feed only needs the mock-location app op above, so no location grant is needed.
+
 ## Choosing the car apps
 
 shomer-settings has a "Car apps" page. It reads and writes the list through AARE's provider (`content://com.shomer.aare.carapps/apps`), which is guarded by `com.shomer.aare.permission.CAR_APPS` (signature|privileged). Until something is picked, the navigation apps installed on the phone show: com.shomer.maps, Organic Maps and OsmAnd (Waze and Google Maps only when picked).

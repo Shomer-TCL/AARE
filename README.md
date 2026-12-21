@@ -20,6 +20,9 @@ verify the physical device, connection, display or audio path.
   `/system/priv-app/AARE/`, signed by the ROM's platform key.
 - Put `privapp-permissions-com.shomer.aare.xml` and the secondary-display feature XML on the same
   system partition. See [ROM integration](rom/README.md) for the display and power requirements.
+- Pre-grant READ_PHONE_STATE, ANSWER_PHONE_CALLS, READ_CALL_LOG and READ_CONTACTS with a
+  `/system/etc/default-permissions/` file: AARE never asks for them. The XML is in
+  [ROM integration](rom/README.md#runtime-permissions-pre-granted-by-the-rom).
 - Include compatible `com.shomer.settings` from the same platform signer for the Car apps UI.
   Its provider contract is `content://com.shomer.aare.carapps`, protected by
   `com.shomer.aare.permission.CAR_APPS` (signature|privileged). No default dialer role is required.
