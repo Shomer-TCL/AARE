@@ -7,13 +7,16 @@ import net.prototux.aare.Prefs
 
 /** Which apps the car launcher shows: chosen in Shomer Settings (through [CarAppsProvider]), else the nav apps. */
 object CarApps {
-    /** On by default: the navigation apps, Waze first. */
+    /**
+     * On by default: the lighter offline navigation apps, Shomer Maps first. Waze and Google Maps are
+     * heavy next to the car video encoder on a 1 GB phone, so they show only when picked.
+     */
     val DEFAULTS: Set<String> = linkedSetOf(
-        "com.waze", "com.google.android.apps.maps", "net.osmand", "net.osmand.plus", "app.organicmaps", "com.shomer.maps",
+        "com.shomer.maps", "app.organicmaps", "net.osmand", "net.osmand.plus",
     )
 
     /** The navigation apps, in the order the car's NAVIGATION button tries them. */
-    val NAV_ORDER: List<String> = DEFAULTS.toList()
+    val NAV_ORDER: List<String> = DEFAULTS.toList() + listOf("com.waze", "com.google.android.apps.maps")
 
     /** Every app with a launcher entry on the phone (not AARE), sorted by label. */
     fun installed(context: Context): List<ResolveInfo> {
