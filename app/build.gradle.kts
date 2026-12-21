@@ -17,8 +17,8 @@ android {
         // as they work there.
         minSdk = 30
         targetSdk = 30
-        versionCode = 20000
-        versionName = "2.0.0-car"
+        versionCode = 1
+        versionName = "0.1.0"
         ndk { abiFilters += "armeabi-v7a" }
     }
 
