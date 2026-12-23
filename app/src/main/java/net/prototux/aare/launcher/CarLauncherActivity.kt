@@ -36,7 +36,7 @@ class CarLauncherActivity : Activity() {
             setPadding(dp(16), dp(12), dp(16), dp(12))
         }
         root.addView(TextView(this).apply {
-            text = CarState.headUnit.ifBlank { "AARE" }
+            text = CarState.headUnit.ifBlank { getString(net.prototux.aare.R.string.app_name) }
             setTextColor(Color.rgb(170, 176, 186))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
             setPadding(dp(4), 0, 0, dp(8))
