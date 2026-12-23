@@ -54,6 +54,7 @@
     <uses-feature android:name="android.hardware.bluetooth" android:required="false" />
 
     <application
+        android:name="net.prototux.aare.AareApp"
         android:allowBackup="false"
         android:label="@string/app_name"
         android:theme="@style/Theme.Aare">

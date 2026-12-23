@@ -13,6 +13,8 @@ import net.prototux.aare.service.ProjectionService
  */
 class UsbAccessoryActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
+        // before any content, so TCL's MenuBar is never added
+        net.prototux.aare.TclMenuBar.beforeContent(this)
         super.onCreate(savedInstanceState)
         forward(intent)
         finish()

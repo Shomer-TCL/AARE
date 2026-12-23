@@ -26,6 +26,8 @@ class CarLauncherActivity : Activity() {
     private lateinit var empty: TextView
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        // before any content, so TCL's MenuBar is never added
+        net.prototux.aare.TclMenuBar.beforeContent(this)
         super.onCreate(savedInstanceState)
         // Only on the car: opened on the phone's own screen by mistake, it closes.
         if (display?.displayId == android.view.Display.DEFAULT_DISPLAY) { finish(); return }
