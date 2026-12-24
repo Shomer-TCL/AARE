@@ -44,7 +44,7 @@ class CarCheck : Instrumentation() {
                 Thread.sleep(3000)
                 picture(reader, "$id-app")
                 say(id, "holding")
-                val end = System.currentTimeMillis() + 240_000
+                val end = System.currentTimeMillis() + 900_000
                 while (property() != "close" && System.currentTimeMillis() < end) Thread.sleep(500)
             }
             runOnMainSync { car.release() }
