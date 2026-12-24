@@ -17,6 +17,8 @@ android {
         // as they work there.
         minSdk = 30
         targetSdk = 30
+        // The emulator check of the car screen (src/androidTest), nothing of it is in the app.
+        testInstrumentationRunner = "net.prototux.aare.CarCheck"
         versionCode = 3
         versionName = "0.1.2"
         ndk { abiFilters += "armeabi-v7a" }

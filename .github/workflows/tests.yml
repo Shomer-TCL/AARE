@@ -46,7 +46,7 @@ jobs:
       - name: Install pinned Android build tools
         run: sdkmanager "platforms;android-37.0" "build-tools;36.0.0"
       - name: Build a debug APK and run JVM tests
-        run: ./gradlew --no-daemon :aap:test :app:testDebugUnitTest :app:assembleDebug
+        run: ./gradlew --no-daemon :aap:test :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest
       - name: Verify APK application ID
         shell: bash
         run: |
