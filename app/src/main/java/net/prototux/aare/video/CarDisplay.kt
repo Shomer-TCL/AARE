@@ -20,7 +20,9 @@ import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.Surface
 import net.prototux.aare.DiagLog
+import net.prototux.aare.launcher.CarApps
 import net.prototux.aare.launcher.CarLauncherActivity
+import net.prototux.aare.launcher.StoreControls
 
 /**
  * The car's screen: a hidden display (a virtual display on the encoder's surface, never shown on
@@ -38,6 +40,8 @@ class CarDisplay(private val context: Context, val width: Int, val height: Int, 
     val id: Int
     /** Packages opened on the car (not the launcher): force-stopped when the car goes. */
     private val opened = LinkedHashSet<String>()
+    /** An app allowed only in the car was let out of the Store's parental controls. */
+    private var letOut = false
     @Volatile private var released = false
     private val wake: PowerManager.WakeLock
 
@@ -95,6 +99,11 @@ class CarDisplay(private val context: Context, val width: Int, val height: Int, 
     /** Opens [pkg]'s main activity on the car screen. False if it could not be launched. */
     fun open(pkg: String): Boolean {
         if (released) return false
+        if (pkg in StoreControls.onlyCar(context)) {
+            // Hidden on the phone: only an app added in Settings' car apps is let out, and only for the car.
+            if (pkg !in CarApps.chosen(context) || !StoreControls.open(context, pkg)) return false
+            letOut = true
+        }
         val intent = context.packageManager.getLaunchIntentForPackage(pkg) ?: return false
         if (!launch(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED))) return false
         if (pkg != context.packageName) synchronized(opened) { opened += pkg }
@@ -162,6 +171,7 @@ class CarDisplay(private val context: Context, val width: Int, val height: Int, 
                 .onSuccess { DiagLog.add("car display: stopped $p") }
                 .onFailure { DiagLog.add("car display: can't stop $p: ${it.message}") }
         }
+        if (letOut) StoreControls.closed(context)
         CarLauncherActivity.finishOnDisplay(id)
         runCatching { display.release() }
         runCatching { if (wake.isHeld) wake.release() }

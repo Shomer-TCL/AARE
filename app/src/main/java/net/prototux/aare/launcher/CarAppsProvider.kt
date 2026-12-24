@@ -12,7 +12,8 @@ import net.prototux.aare.car.CarState
  * How the same-signed ROM Settings app chooses the car launcher's apps; AARE itself has no screen. Guarded by
  * the signature permission com.shomer.aare.permission.CAR_APPS (see the manifest).
  *
- *  - query  content://com.shomer.aare.carapps/apps   rows: package, label, chosen (0/1), nav (0/1)
+ *  - query  content://com.shomer.aare.carapps/apps   rows: package, label, chosen (0/1), nav (0/1),
+ *    only_car (0/1: hidden on the phone by the Store's parental controls, allowed in the car)
  *  - update content://com.shomer.aare.carapps/apps   values: package (String), chosen (Boolean)
  *  - delete content://com.shomer.aare.carapps/apps   back to the defaults (the navigation apps)
  *  - query  content://com.shomer.aare.carapps/state  one row: connected, head_unit, driving, night, display_id
@@ -28,10 +29,12 @@ class CarAppsProvider : ContentProvider() {
             "apps" -> {
                 val pm = ctx.packageManager
                 val chosen = CarApps.chosen(ctx)
-                MatrixCursor(arrayOf("package", "label", "chosen", "nav")).apply {
-                    for (r in CarApps.installed(ctx)) {
+                val onlyCar = StoreControls.onlyCar(ctx)
+                MatrixCursor(arrayOf("package", "label", "chosen", "nav", "only_car")).apply {
+                    for (r in CarApps.installed(ctx, onlyCar)) {
                         val p = r.activityInfo.packageName
-                        addRow(arrayOf<Any>(p, r.loadLabel(pm).toString(), if (p in chosen) 1 else 0, if (p in CarApps.DEFAULTS) 1 else 0))
+                        addRow(arrayOf<Any>(p, r.loadLabel(pm).toString(), if (p in chosen) 1 else 0, if (p in CarApps.DEFAULTS) 1 else 0,
+                            if (p in onlyCar) 1 else 0))
                     }
                     setNotificationUri(ctx.contentResolver, APPS)
                 }

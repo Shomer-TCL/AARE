@@ -2,6 +2,7 @@ package net.prototux.aare.launcher
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ResolveInfo
 import net.prototux.aare.Prefs
 
@@ -18,16 +19,25 @@ object CarApps {
     /** The navigation apps, in the order the car's NAVIGATION button tries them. */
     val NAV_ORDER: List<String> = DEFAULTS.toList() + listOf("com.waze", "com.google.android.apps.maps")
 
-    /** Every app with a launcher entry on the phone (not AARE), sorted by label. */
-    fun installed(context: Context): List<ResolveInfo> {
+    /**
+     * Every app with a launcher entry on the phone (not AARE), sorted by label. Apps blocked in the Store's
+     * parental controls are hidden by the system and so absent; the ones allowed only in the car are added.
+     */
+    fun installed(context: Context, onlyCar: Set<String> = StoreControls.onlyCar(context)): List<ResolveInfo> {
         val pm = context.packageManager
-        return pm.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0)
+        val seen = pm.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0)
+        return (seen + onlyCar.flatMap { launchers(pm, it) })
             .filter { it.activityInfo.packageName != context.packageName }
             .distinctBy { it.activityInfo.packageName }
             .map { it to it.loadLabel(pm).toString().lowercase() } // each label loaded once, not per comparison
             .sortedBy { it.second }
             .map { it.first }
     }
+
+    /** The launcher entries of an app that is hidden on the phone. */
+    private fun launchers(pm: PackageManager, pkg: String): List<ResolveInfo> =
+        pm.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setPackage(pkg),
+            PackageManager.MATCH_UNINSTALLED_PACKAGES)
 
     /** The chosen packages (installed or not). */
     fun chosen(context: Context): Set<String> = Prefs(context).carApps ?: DEFAULTS
@@ -42,7 +52,11 @@ object CarApps {
     fun navApp(context: Context): String? {
         val pm = context.packageManager
         val chosen = chosen(context)
-        fun has(p: String) = pm.getLaunchIntentForPackage(p) != null
-        return NAV_ORDER.firstOrNull { it in chosen && has(it) } ?: NAV_ORDER.firstOrNull(::has)
+        val onlyCar = StoreControls.onlyCar(context)
+        return pickNav(chosen, onlyCar) { if (it in onlyCar) launchers(pm, it).isNotEmpty() else pm.getLaunchIntentForPackage(it) != null }
     }
+
+    /** An app allowed only in the car counts here only once it was added in Settings' car apps. */
+    internal fun pickNav(chosen: Set<String>, onlyCar: Set<String>, has: (String) -> Boolean): String? =
+        NAV_ORDER.firstOrNull { it in chosen && has(it) } ?: NAV_ORDER.firstOrNull { it !in onlyCar && has(it) }
 }
