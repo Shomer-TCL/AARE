@@ -29,12 +29,12 @@ class CarAppsProvider : ContentProvider() {
             "apps" -> {
                 val pm = ctx.packageManager
                 val chosen = CarApps.chosen(ctx)
-                val onlyCar = StoreControls.onlyCar(ctx)
+                val controls = StoreControls.now(ctx)
                 MatrixCursor(arrayOf("package", "label", "chosen", "nav", "only_car")).apply {
-                    for (r in CarApps.installed(ctx, onlyCar)) {
+                    for (r in CarApps.installed(ctx, controls)) {
                         val p = r.activityInfo.packageName
                         addRow(arrayOf<Any>(p, r.loadLabel(pm).toString(), if (p in chosen) 1 else 0, if (p in CarApps.DEFAULTS) 1 else 0,
-                            if (p in onlyCar) 1 else 0))
+                            if (p in controls.onlyCar) 1 else 0))
                     }
                     setNotificationUri(ctx.contentResolver, APPS)
                 }

@@ -99,7 +99,9 @@ class CarDisplay(private val context: Context, val width: Int, val height: Int, 
     /** Opens [pkg]'s main activity on the car screen. False if it could not be launched. */
     fun open(pkg: String): Boolean {
         if (released) return false
-        if (pkg in StoreControls.onlyCar(context)) {
+        val controls = StoreControls.now(context)
+        if (pkg in controls.blocked) return false
+        if (pkg in controls.onlyCar) {
             // Hidden on the phone: only an app added in Settings' car apps is let out, and only for the car.
             if (pkg !in CarApps.chosen(context) || !StoreControls.open(context, pkg)) return false
             letOut = true

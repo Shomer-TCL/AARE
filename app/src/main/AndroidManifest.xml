@@ -15,6 +15,8 @@
 
     <!-- Android Auto's certificate, downloaded and renewed in the background. Nothing else goes online. -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- The Store's parental controls: which apps to leave out, and which the car may show. -->
+    <uses-permission android:name="com.shomer.store.permission.READ_PARENTAL_STATE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.DISABLE_KEYGUARD" />
