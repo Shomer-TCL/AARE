@@ -19,8 +19,8 @@ object StoreControls {
     /** What is off the phone now; both empty while parental controls are off. */
     data class Now(val blocked: Set<String> = emptySet(), val onlyCar: Set<String> = emptySet())
 
-    private val STORE: Uri = Uri.parse("content://com.shomer.store.parental")
-    private val STATE: Uri = Uri.parse("content://com.shomer.store.parental/state")
+    private val STORE: Uri get() = Uri.parse("content://com.shomer.store.parental")
+    private val STATE: Uri get() = Uri.parse("content://com.shomer.store.parental/state")
     private val token = Binder()
     @Volatile private var last = Now()
 
