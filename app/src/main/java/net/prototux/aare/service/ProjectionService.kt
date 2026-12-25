@@ -58,6 +58,7 @@ class ProjectionService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        running = this
         DiagLog.init(this)
         prefs = Prefs(this)
         certs = CertificateStore(this)
@@ -77,6 +78,7 @@ class ProjectionService : Service() {
 
     override fun onDestroy() {
         destroyed = true
+        if (running === this) running = null
         connected = false
         main.removeCallbacksAndMessages(null)
         val former = session.also { session = null }
@@ -358,6 +360,30 @@ class ProjectionService : Service() {
         /** A car is connected (or connecting): certificate updates wait. */
         @Volatile var connected = false
             private set
+
+        @Volatile private var running: ProjectionService? = null
+
+        /**
+         * Ends the car's session as a disconnect does (the car hears a goodbye, the phone gets its night mode and
+         * place back, the apps opened in the car are let go) and waits for it. Not on the main thread.
+         * True: nothing of a car is left.
+         */
+        fun end(): Boolean {
+            val main = Handler(Looper.getMainLooper())
+            fun over() = running == null && CarSession.current == null
+            fun wait(ms: Long): Boolean {
+                val until = SystemClock.elapsedRealtime() + ms
+                while (!over() && SystemClock.elapsedRealtime() < until) Thread.sleep(50)
+                return over()
+            }
+            main.post {
+                running?.stopEverything()
+                CarSession.current?.stop()
+            }
+            if (wait(4_000)) return true
+            main.post { CarSession.current?.cutOff() }
+            return wait(2_000)
+        }
 
         fun startUsb(context: Context, accessory: UsbAccessory) {
             context.startForegroundService(Intent(context, ProjectionService::class.java).setAction(ACTION_USB)

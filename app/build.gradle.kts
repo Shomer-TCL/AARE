@@ -51,6 +51,10 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+    // The simulated head unit of the protocol's tests, for the emulator check of a whole car session.
+    sourceSets {
+        getByName("androidTest").kotlin.directories.add("../aap/src/test/kotlin/net/prototux/aare/aap/sim")
+    }
     buildFeatures {
         buildConfig = false
     }

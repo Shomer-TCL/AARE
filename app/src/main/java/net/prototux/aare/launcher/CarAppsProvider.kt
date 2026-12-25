@@ -5,8 +5,10 @@ import android.content.ContentValues
 import android.database.Cursor
 import android.database.MatrixCursor
 import android.net.Uri
+import android.os.Bundle
 import net.prototux.aare.Prefs
 import net.prototux.aare.car.CarState
+import net.prototux.aare.service.ProjectionService
 
 /**
  * How the same-signed ROM Settings app chooses the car launcher's apps; AARE itself has no screen. Guarded by
@@ -17,6 +19,8 @@ import net.prototux.aare.car.CarState
  *  - update content://com.shomer.aare.carapps/apps   values: package (String), chosen (Boolean)
  *  - delete content://com.shomer.aare.carapps/apps   back to the defaults (the navigation apps)
  *  - query  content://com.shomer.aare.carapps/state  one row: connected, head_unit, driving, night, display_id
+ *  - call   end_session  only for the Store, before its parental controls block this app: ends a running car session
+ *    and answers "ended" (true: nothing of a car is left)
  */
 class CarAppsProvider : ContentProvider() {
     private val appsLock = Any()
@@ -76,10 +80,19 @@ class CarAppsProvider : ContentProvider() {
         CarLauncherActivity.refreshAll()
     }
 
+    override fun call(method: String, arg: String?, extras: Bundle?): Bundle? {
+        val ctx = context ?: return null
+        // Android checks a provider's permission for queries, not for calls.
+        ctx.enforceCallingPermission("com.shomer.aare.permission.CAR_APPS", "Car apps")
+        if (method != "end_session" || callingPackage != STORE) return null
+        return Bundle().apply { putBoolean("ended", ProjectionService.end()) }
+    }
+
     override fun insert(uri: Uri, values: ContentValues?): Uri? = null
     override fun getType(uri: Uri): String? = null
 
     companion object {
+        private const val STORE = "com.shomer.store"
         const val AUTHORITY = "com.shomer.aare.carapps"
         val APPS: Uri = Uri.parse("content://$AUTHORITY/apps")
     }

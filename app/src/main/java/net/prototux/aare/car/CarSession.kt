@@ -148,6 +148,12 @@ class CarSession(
 
     fun stop() = aap.stop()
 
+    /** For a car that doesn't let go after [stop]. On the main thread. */
+    fun cutOff() {
+        runCatching { transport.close() }
+        teardown()
+    }
+
     /** Opens [pkg] on the car screen (from the launcher's grid). */
     fun open(pkg: String, launchDisplayId: Int): Boolean =
         ownsSharedState() && display?.takeIf { it.id == launchDisplayId }?.open(pkg) == true

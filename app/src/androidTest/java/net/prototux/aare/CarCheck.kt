@@ -2,14 +2,28 @@ package net.prototux.aare
 
 import android.app.Activity
 import android.app.Instrumentation
+import android.app.UiModeManager
 import android.graphics.Bitmap
 import android.graphics.PixelFormat
 import android.media.ImageReader
 import android.os.Bundle
 import android.util.Log
+import net.prototux.aare.aap.CertificateRefusal
+import net.prototux.aare.aap.PhoneIdentity
+import net.prototux.aare.aap.PinRefusal
+import net.prototux.aare.aap.SocketTransport
+import net.prototux.aare.aap.cert.SelfSignedCertificate
+import net.prototux.aare.aap.sim.HeadUnitSimulator
+import net.prototux.aare.car.CarSession
+import net.prototux.aare.car.CarState
 import net.prototux.aare.launcher.CarApps
 import net.prototux.aare.video.CarDisplay
 import java.io.File
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /**
  * The car's screen without a car, for the emulator: the app's own [CarDisplay] on a picture reader instead of
@@ -28,6 +42,7 @@ class CarCheck : Instrumentation() {
     override fun onStart() {
         val app = args.getString("app")!!
         val id = args.getString("id")!!
+        if (args.getString("session") == "true") return session(app, id)
         ImageReader.newInstance(800, 480, PixelFormat.RGBA_8888, 3).use { reader ->
             lateinit var car: CarDisplay
             runOnMainSync {
@@ -52,6 +67,44 @@ class CarCheck : Instrumentation() {
             say(id, "let go, hidden=${targetContext.packageManager.getLaunchIntentForPackage(app) == null}")
         }
         say(id, "closed")
+        finish(Activity.RESULT_OK, Bundle())
+    }
+
+    /**
+     * A whole car session, the app's own [CarSession] with a simulated head unit on the other end of a socket. It
+     * shows [app] in the car and stays until somebody ends the session (or debug.shomer.car says "close").
+     */
+    private fun session(app: String, id: String) {
+        val ours = targetContext.getSystemService(UiModeManager::class.java)
+        say(id, "night before ${ours.nightMode}")
+        val server = ServerSocket(0, 1, InetAddress.getLoopbackAddress())
+        val car = HeadUnitSimulator(SocketTransport(Socket(server.inetAddress, server.localPort)), width = 800, height = 480)
+        val phone = SocketTransport(server.accept())
+        server.close()
+        val own = SelfSignedCertificate.generate("phone")
+        val ended = CountDownLatch(1)
+        runOnMainSync {
+            CarSession(targetContext, phone, PhoneIdentity(own.certificate, own.keyPair.private), "check", object : CarSession.Listener {
+                override fun onStatus(session: CarSession, status: String) = say(id, "status $status")
+                override fun onEnded(session: CarSession, reason: String, certificateRefusal: CertificateRefusal?, pinRefusal: PinRefusal?) {
+                    say(id, "session ended, $reason; night ${ours.nightMode}; left ${CarSession.current != null}; " +
+                        "hidden=${targetContext.packageManager.getLaunchIntentForPackage(app) == null}")
+                    ended.countDown()
+                }
+            }).start()
+        }
+        car.start()
+        say(id, "first picture in the car ${car.firstVideoFrame.await(60, TimeUnit.SECONDS)} error=${car.error}")
+        var opened = false
+        runOnMainSync { opened = CarSession.current?.open(app, CarState.displayId) == true }
+        Thread.sleep(3000)
+        say(id, "display ${CarState.displayId} opened $opened night in the car ${ours.nightMode}")
+        say(id, "holding")
+        val end = System.currentTimeMillis() + 900_000
+        while (ended.count > 0 && property() != "close" && System.currentTimeMillis() < end) Thread.sleep(100)
+        if (ended.count > 0) CarSession.current?.stop()
+        ended.await(10, TimeUnit.SECONDS)
+        say(id, "goodbye in the car ${car.byeBye.count == 0L} ${car.byeByeReason}")
         finish(Activity.RESULT_OK, Bundle())
     }
 
