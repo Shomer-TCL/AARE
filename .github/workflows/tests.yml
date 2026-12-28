@@ -23,9 +23,11 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
-  android-tests:
+  build:
+    name: Shared build and host tests
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -43,26 +45,48 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
+      - name: Restore pinned Android build tools
+        id: shomer_sdk
+        continue-on-error: true
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: |
+            /usr/local/lib/android/sdk/platforms/android-37.0
+            /usr/local/lib/android/sdk/build-tools/36.0.0
+          key: shomer-sdk-v2-android-37.0-bt36.0.0-${{ runner.os }}-${{ runner.arch }}
       - name: Install pinned Android build tools
         run: sdkmanager "platforms;android-37.0" "build-tools;36.0.0"
       - name: Restore Gradle and pinned Maven dependency caches
+        continue-on-error: true
         id: shomer_dependencies
         uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
         with:
           path: |
+            ~/.gradle/wrapper/dists/gradle-9.9.1-bin
             ~/.gradle/caches/modules-2/files-2.1
             ~/.gradle/caches/modules-2/metadata-*
             ~/.m2/repository/org/robolectric/android-all-instrumented
-          key: shomer-deps-v1-${{ runner.os }}-${{ runner.arch }}-jdk21-gradle9.9.1-agp9.5.2-tests-android-tests-${{ hashFiles('**/*.gradle.kts', '**/*.gradle', '**/gradle.properties', '**/*.versions.toml', '**/gradle.lockfile', 'gradle/**', '.github/upstream-commit', 'patches/**', '.github/workflows/tests.yml') }}
+          key: shomer-deps-v2-${{ runner.os }}-${{ runner.arch }}-jdk21-gradle9.9.1-agp9.5.2-tests-android-tests-${{ hashFiles('**/*.gradle.kts', '**/*.gradle', '**/gradle.properties', '**/*.versions.toml', '**/gradle.lockfile', 'gradle/**', '.github/upstream-commit', 'patches/**') }}
           restore-keys: |
-            shomer-deps-v1-${{ runner.os }}-${{ runner.arch }}-jdk21-gradle9.9.1-agp9.5.2-tests-android-tests-
+            shomer-deps-v2-${{ runner.os }}-${{ runner.arch }}-jdk21-gradle9.9.1-agp9.5.2-tests-android-tests-
       - name: Build a debug APK and run JVM tests
         run: bash .github/scripts/gradle-retry.sh --no-daemon :aap:test :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest
-      - name: Save dependency cache from trusted successful build
-        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && steps.shomer_dependencies.outputs.cache-hit != 'true'
+      - name: Save pinned Android build tools
+        if: github.event_name != 'pull_request' && (github.ref == format('refs/heads/{0}', github.event.repository.default_branch) || startsWith(github.ref, 'refs/heads/shulem-')) && steps.shomer_sdk.outputs.cache-hit != 'true'
+        continue-on-error: true
         uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
         with:
           path: |
+            /usr/local/lib/android/sdk/platforms/android-37.0
+            /usr/local/lib/android/sdk/build-tools/36.0.0
+          key: ${{ steps.shomer_sdk.outputs.cache-primary-key }}
+      - name: Save dependency cache from trusted successful build
+        continue-on-error: true
+        if: github.event_name != 'pull_request' && (github.ref == format('refs/heads/{0}', github.event.repository.default_branch) || startsWith(github.ref, 'refs/heads/shulem-')) && steps.shomer_dependencies.outputs.cache-hit != 'true'
+        uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: |
+            ~/.gradle/wrapper/dists/gradle-9.9.1-bin
             ~/.gradle/caches/modules-2/files-2.1
             ~/.gradle/caches/modules-2/metadata-*
             ~/.m2/repository/org/robolectric/android-all-instrumented
@@ -72,6 +96,81 @@ jobs:
         run: |
           "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging app/build/outputs/apk/debug/app-debug.apk |
             grep -E "^package: name='com\.shomer\.aare' "
+      - name: Share exact build outputs and commit fingerprint
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          part0=(app/build/outputs/apk/debug/*.apk)
+          test "${#part0[@]}" -eq 1
+          part1=(app/build/outputs/apk/androidTest/debug/*.apk)
+          test "${#part1[@]}" -eq 1
+          files=("${part0[0]}" "${part1[0]}")
+          out="$RUNNER_TEMP/shared-e2e-build"
+          mkdir -p "$out"
+          printf '%s\n' "$GITHUB_SHA" > "$out/commit.txt"
+          sha256sum -- "${files[@]}" > "$out/inputs.sha256"
+          tar -cf "$out/inputs.tar" -- "${files[@]}"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: shared-e2e-build
+          path: ${{ runner.temp }}/shared-e2e-build
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+          retention-days: 7
+
+  native:
+    name: Android 11 / installed smoke
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      ANDROID_SERIAL: emulator-5554
+    steps:
+      - name: Put Android SDK command-line tools on PATH
+        # ubuntu-24.04 runner images no longer put sdkmanager/avdmanager on PATH.
+        run: |
+          for d in "$ANDROID_HOME/cmdline-tools/latest/bin" "$ANDROID_HOME/platform-tools" "$ANDROID_HOME/emulator"; do
+            printf '%s\n' "$d" >> "$GITHUB_PATH"
+          done
+          test -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Retrieve this run's exact APKs and fixtures
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/shared-e2e-build"
+          mkdir -p "$out"
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name shared-e2e-build --dir "$out"
+          test "$(cat "$out/commit.txt")" = "$GITHUB_SHA"
+          tar -xf "$out/inputs.tar"
+          sha256sum -c "$out/inputs.sha256"
+      - name: Free runner disk before restoring emulator image
+        run: sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/local/share/boost "$AGENT_TOOLSDIRECTORY/CodeQL"; df -h /
+      - name: Restore Android 11 system image
+        id: shomer_image
+        continue-on-error: true
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: /usr/local/lib/android/sdk/system-images/android-30/default/x86_64
+          key: shomer-android11-aosp-x86_64-v2-${{ runner.os }}-${{ runner.arch }}
+      - name: Verify/install emulator packages
+        run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install platform-tools emulator "system-images;android-30;default;x86_64"'
+      - name: Save Android 11 system image after successful install
+        if: github.event_name != 'pull_request' && (github.ref == format('refs/heads/{0}', github.event.repository.default_branch) || startsWith(github.ref, 'refs/heads/shulem-')) && steps.shomer_image.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: /usr/local/lib/android/sdk/system-images/android-30/default/x86_64
+          key: ${{ steps.shomer_image.outputs.cache-primary-key }}
       - name: Enable Android emulator acceleration
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
